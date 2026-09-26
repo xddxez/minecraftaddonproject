@@ -1,0 +1,743 @@
+import { breakBlock, handToolFor, holdStill, mineTick, placeBlock, startSeq, } from "./actions.js";
+import { AIR, BUILD_GATHER_BLOCKS, DIAMOND_BLOCKS, IRON_BLOCKS, LAVA_SET, LOG_BLOCKS, PASS, SOLID, STONE_BLOCKS, STONE_MATERIALS, classify, knownBlockTypes, planksFor, standable, } from "./blocks.js";
+import { CFG } from "./config.js";
+import { applyGoal, equipSound, goalItem, goalLabel, recipe } from "./items.js";
+import { goalMine, goalNear } from "./pathfind.js";
+import { FURNACE, INGOT, RAW_IRON, STICK, TABLE, plankIds } from "./planner.js";
+import { ScanJob } from "./scan.js";
+import { invAdd, invSum, invTake, invTakeAny, logIds } from "./session.js";
+import { blockIdAt, center, ckey, dist, distH, dlog, face, feetCell, now, sound } from "./util.js";
+/** Is our placed table/furnace still around and close? Forgets it if it was broken or left behind. */
+export function stationNear(rt, which) {
+    const s = rt.s;
+    const pos = which === "table" ? s.table : s.furnace;
+    if (!pos)
+        return false;
+    const forget = () => {
+        if (which === "table")
+            s.table = undefined;
+        else
+            s.furnace = undefined;
+        return false;
+    };
+    if (pos.dim !== rt.e.dimension.id)
+        return forget();
+    const id = blockIdAt(rt.e.dimension, pos);
+    if (id !== "") {
+        const ok = which === "table" ? id === TABLE : id === FURNACE || id === "minecraft:lit_furnace";
+        if (!ok)
+            return forget();
+    }
+    if (dist(rt.e.location, center(pos)) > 8)
+        return forget();
+    return true;
+}
+/** Walk next to a station before using it. */
+function atStation(rt, pos) {
+    if (dist(rt.e.location, center(pos)) <= 3.6)
+        return true;
+    rt.mover.go(rt, goalMine(pos), "station:" + ckey(pos), { speed: CFG.WALK_SPEED });
+    rt.mover.tick(rt);
+    return false;
+}
+/** A free spot next to the hunter (preferably in front of it) to put a block down. */
+function findPlaceSpot(rt) {
+    const e = rt.e;
+    const f = feetCell(e.location);
+    let yaw = 0;
+    try {
+        yaw = e.getRotation().y;
+    }
+    catch {
+        /* ignore */
+    }
+    const fx = -Math.sin((yaw * Math.PI) / 180);
+    const fz = Math.cos((yaw * Math.PI) / 180);
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    dirs.sort((a, b) => b[0] * fx + b[1] * fz - (a[0] * fx + a[1] * fz));
+    const dim = e.dimension;
+    for (const dy of [0, 1, -1]) {
+        for (const [dx, dz] of dirs) {
+            const c = { x: f.x + dx, y: f.y + dy, z: f.z + dz };
+            const cc = classify(blockIdAt(dim, c));
+            if (cc !== AIR && cc !== PASS)
+                continue;
+            if (!standable(classify(blockIdAt(dim, { x: c.x, y: c.y - 1, z: c.z }))))
+                continue;
+            try {
+                if (dim.getEntities({ type: "minecraft:player", location: center(c), maxDistance: 1.4 }).length > 0)
+                    continue;
+            }
+            catch {
+                /* ignore */
+            }
+            return c;
+        }
+    }
+    return undefined;
+}
+function setFurnaceLit(rt, pos, lit) {
+    try {
+        const b = rt.e.dimension.getBlock(pos);
+        if (b && (b.typeId === FURNACE || b.typeId === "minecraft:lit_furnace")) {
+            b.setType(lit ? "minecraft:lit_furnace" : FURNACE);
+        }
+    }
+    catch {
+        /* ignore */
+    }
+}
+export function startPickup(rt, which) {
+    const pos = which === "table" ? rt.s.table : rt.s.furnace;
+    if (!pos)
+        return;
+    if (!atStation(rt, pos))
+        return;
+    const c = center(pos);
+    startSeq(rt, "pick up " + which, [
+        { ticks: 6, face: c, hand: "" },
+        {
+            ticks: 8,
+            anim: "swing",
+            face: c,
+            act: () => {
+                breakBlock(rt, pos);
+                if (which === "table")
+                    rt.s.table = undefined;
+                else
+                    rt.s.furnace = undefined;
+            },
+        },
+    ]);
+}
+// ---------------------------------------------------------------- crafting
+function consume(rt, goal) {
+    const s = rt.s;
+    const r = recipe(goal);
+    const planks = plankIds(s);
+    if ((r.planks ?? 0) > invSum(s, planks))
+        return false;
+    if ((r.stick ?? 0) > (s.inv[STICK] ?? 0))
+        return false;
+    if ((r.stone ?? 0) > invSum(s, STONE_MATERIALS))
+        return false;
+    if ((r.iron ?? 0) > (s.inv[INGOT] ?? 0))
+        return false;
+    if ((r.diamond ?? 0) > (s.inv["minecraft:diamond"] ?? 0))
+        return false;
+    if (r.planks)
+        invTakeAny(s, planks, r.planks);
+    if (r.stick)
+        invTake(s, STICK, r.stick);
+    if (r.stone)
+        invTakeAny(s, STONE_MATERIALS, r.stone);
+    if (r.iron)
+        invTake(s, INGOT, r.iron);
+    if (r.diamond)
+        invTake(s, "minecraft:diamond", r.diamond);
+    return true;
+}
+function craftPlanks(rt, logs) {
+    const s = rt.s;
+    const first = logIds(s)[0];
+    if (!first)
+        return;
+    startSeq(rt, "planks", [
+        { ticks: 8, hand: first },
+        { ticks: CFG.CRAFT_TICKS, anim: "craft" },
+        {
+            ticks: 10,
+            hand: planksFor(first),
+            sound: "random.pop",
+            act: () => {
+                let made = 0;
+                for (let i = 0; i < logs; i++) {
+                    const id = logIds(s)[0];
+                    if (!id)
+                        break;
+                    invTake(s, id, 1);
+                    invAdd(s, planksFor(id), 4);
+                    made++;
+                }
+                return made > 0;
+            },
+        },
+    ]);
+}
+function craftSticks(rt, crafts) {
+    const s = rt.s;
+    const pl = plankIds(s)[0];
+    if (!pl)
+        return;
+    startSeq(rt, "sticks", [
+        { ticks: 6, hand: pl },
+        { ticks: CFG.CRAFT_TICKS, anim: "craft" },
+        {
+            ticks: 8,
+            hand: STICK,
+            sound: "random.pop",
+            act: () => {
+                let made = 0;
+                for (let i = 0; i < crafts; i++) {
+                    if (!invTakeAny(s, plankIds(s), 2))
+                        break;
+                    invAdd(s, STICK, 4);
+                    made++;
+                }
+                return made > 0;
+            },
+        },
+    ]);
+}
+function craftTableItem(rt) {
+    const s = rt.s;
+    const pl = plankIds(s)[0];
+    if (!pl)
+        return;
+    startSeq(rt, "crafting table", [
+        { ticks: 6, hand: pl },
+        { ticks: CFG.CRAFT_TICKS, anim: "craft" },
+        {
+            ticks: 8,
+            hand: TABLE,
+            sound: "random.pop",
+            act: () => {
+                if (!invTakeAny(s, plankIds(s), 4))
+                    return false;
+                invAdd(s, TABLE, 1);
+            },
+        },
+    ]);
+}
+function placeStation(rt, which) {
+    const item = which === "table" ? TABLE : FURNACE;
+    const spot = findPlaceSpot(rt);
+    if (!spot) {
+        // boxed in: step somewhere else and try again
+        const l = rt.e.location;
+        const a = Math.random() * Math.PI * 2;
+        rt.mover.go(rt, goalNear({ x: l.x + Math.cos(a) * 3, y: l.y, z: l.z + Math.sin(a) * 3 }, 1.2, -1, 1), "room", {
+            force: rt.mover.status !== "moving",
+        });
+        rt.mover.tick(rt);
+        return;
+    }
+    const c = center(spot);
+    startSeq(rt, "place " + which, [
+        { ticks: 8, hand: item, face: c },
+        {
+            ticks: 8,
+            face: c,
+            act: () => {
+                if (!invTake(rt.s, item, 1))
+                    return false;
+                if (!placeBlock(rt, spot, item)) {
+                    invAdd(rt.s, item, 1);
+                    return false;
+                }
+                const pos = { x: spot.x, y: spot.y, z: spot.z, dim: rt.e.dimension.id };
+                if (which === "table")
+                    rt.s.table = pos;
+                else
+                    rt.s.furnace = pos;
+            },
+        },
+        { ticks: 4, hand: "" },
+    ]);
+}
+function craftGoal(rt, goal) {
+    const t = rt.s.table;
+    if (!t || !atStation(rt, t))
+        return;
+    const c = center(t);
+    startSeq(rt, "craft " + goalLabel(goal), [
+        { ticks: CFG.CRAFT_TICKS, hand: "", anim: "craft", face: c },
+        { ticks: 6, anim: "craft", face: c },
+        {
+            ticks: 14,
+            hand: goalItem(goal),
+            face: c,
+            sound: equipSound(goal),
+            act: () => {
+                if (!consume(rt, goal))
+                    return false;
+                applyGoal(goal, rt.s.gear); // the old tier's tool is gone — replaced by the new one
+                dlog(`${rt.s.name} crafted ${goalLabel(goal)}`);
+            },
+        },
+    ]);
+}
+function craftFurnace(rt) {
+    const t = rt.s.table;
+    if (!t || !atStation(rt, t))
+        return;
+    const c = center(t);
+    startSeq(rt, "furnace", [
+        { ticks: CFG.CRAFT_TICKS, hand: "", anim: "craft", face: c },
+        {
+            ticks: 10,
+            hand: FURNACE,
+            face: c,
+            sound: "random.pop",
+            act: () => {
+                if (!invTakeAny(rt.s, STONE_MATERIALS, 8))
+                    return false;
+                invAdd(rt.s, FURNACE, 1);
+            },
+        },
+    ]);
+}
+function smelt(rt, count) {
+    const f = rt.s.furnace;
+    if (!f || !atStation(rt, f))
+        return;
+    const c = center(f);
+    const steps = [
+        {
+            ticks: 8,
+            hand: RAW_IRON,
+            anim: "swing",
+            face: c,
+            sound: "block.furnace.lit",
+            act: () => setFurnaceLit(rt, f, true),
+        },
+    ];
+    for (let i = 0; i < count; i++) {
+        steps.push({
+            ticks: CFG.SMELT_TICKS,
+            face: c,
+            act: () => {
+                if (!invTake(rt.s, RAW_IRON, 1))
+                    return false;
+                invAdd(rt.s, INGOT, 1);
+            },
+        });
+    }
+    steps.push({ ticks: 10, hand: INGOT, anim: "swing", face: c, sound: "random.pop", act: () => setFurnaceLit(rt, f, false) });
+    startSeq(rt, "smelting", steps);
+}
+// ---------------------------------------------------------------- gathering
+const typeCache = new Map();
+function resTypes(res) {
+    let t = typeCache.get(res);
+    if (!t) {
+        const raw = res === "log" ? LOG_BLOCKS
+            : res === "stone" ? STONE_BLOCKS
+                : res === "iron" ? IRON_BLOCKS
+                    : res === "diamond" ? DIAMOND_BLOCKS
+                        : BUILD_GATHER_BLOCKS;
+        t = knownBlockTypes(raw);
+        typeCache.set(res, t);
+    }
+    return t;
+}
+function heights(dimId) {
+    if (dimId === "minecraft:nether")
+        return [0, 127];
+    if (dimId === "minecraft:the_end")
+        return [0, 255];
+    return [-64, 319];
+}
+function resY(res, y, dimId) {
+    const [lo, hi] = heights(dimId);
+    let a;
+    let b;
+    switch (res) {
+        case "log":
+            a = y - 16;
+            b = y + 24;
+            break;
+        case "stone":
+            a = y - 32;
+            b = y + 12;
+            break;
+        case "iron":
+            a = lo;
+            b = y + 24;
+            break;
+        case "diamond":
+            a = lo;
+            b = Math.min(16, y + 8);
+            break;
+        default:
+            a = y - 10;
+            b = y + 4;
+    }
+    return [Math.max(lo, a), Math.min(hi, b)];
+}
+function cheatItem(res, dimId) {
+    switch (res) {
+        case "log":
+            return dimId === "minecraft:nether" ? "minecraft:crimson_stem" : "minecraft:oak_log";
+        case "stone":
+            return "minecraft:cobblestone";
+        case "iron":
+            return RAW_IRON;
+        case "diamond":
+            return "minecraft:diamond";
+        default:
+            return dimId === "minecraft:nether" ? "minecraft:netherrack" : dimId === "minecraft:the_end" ? "minecraft:end_stone" : "minecraft:dirt";
+    }
+}
+function lavaAround(rt, p) {
+    const d = rt.e.dimension;
+    return (LAVA_SET.has(blockIdAt(d, { x: p.x, y: p.y + 1, z: p.z })) ||
+        LAVA_SET.has(blockIdAt(d, { x: p.x + 1, y: p.y, z: p.z })) ||
+        LAVA_SET.has(blockIdAt(d, { x: p.x - 1, y: p.y, z: p.z })) ||
+        LAVA_SET.has(blockIdAt(d, { x: p.x, y: p.y, z: p.z + 1 })) ||
+        LAVA_SET.has(blockIdAt(d, { x: p.x, y: p.y, z: p.z - 1 })));
+}
+/** Stay near the player: only accept resources inside their area. */
+function nearPlayer(rt, p, pos) {
+    if (!p)
+        return true;
+    try {
+        if (p.dimension.id !== rt.e.dimension.id)
+            return true;
+        return distH(pos, p.location) <= CFG.GATHER_RADIUS_FROM_PLAYER;
+    }
+    catch {
+        return true;
+    }
+}
+function nextTarget(g) {
+    g.target = g.cands.shift();
+    g.phase = g.target ? "path" : "scan";
+    g.phaseSince = now();
+}
+/** Tree trunks / ore veins: another matching block touching the one just mined. */
+function connected(rt, b, types) {
+    const dim = rt.e.dimension;
+    const f = feetCell(rt.e.location);
+    let best;
+    let bestD = 99;
+    for (let dy = 1; dy >= -1; dy--) {
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dz = -1; dz <= 1; dz++) {
+                if (dx === 0 && dy === 0 && dz === 0)
+                    continue;
+                const c = { x: b.x + dx, y: b.y + dy, z: b.z + dz };
+                if (!types.includes(blockIdAt(dim, c)))
+                    continue;
+                const reach = goalMine(c).test(f.x, f.y, f.z) ? 0 : 5;
+                const d = reach + Math.abs(dx) + Math.abs(dz) - dy * 0.5;
+                if (d < bestD) {
+                    bestD = d;
+                    best = c;
+                }
+            }
+        }
+    }
+    return best;
+}
+function pickExplorePoint(rt, res, p) {
+    const pos = rt.e.location;
+    const dim = rt.e.dimension;
+    const [lo] = heights(dim.id);
+    for (let i = 0; i < 10; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 12 + Math.random() * 6;
+        const x = pos.x + Math.cos(a) * r;
+        const z = pos.z + Math.sin(a) * r;
+        if (!nearPlayer(rt, p, { x, y: 0, z }))
+            continue;
+        let y = Math.floor(pos.y);
+        if (res === "diamond")
+            y = Math.max(lo + 6, y - 12);
+        else if (res === "iron" || res === "stone")
+            y = Math.max(lo + 6, y - 5);
+        else if (res === "log") {
+            try {
+                const top = dim.getTopmostBlock({ x: Math.floor(x), z: Math.floor(z) });
+                if (top)
+                    y = top.y + 1;
+            }
+            catch {
+                /* ignore */
+            }
+        }
+        return { x, y, z };
+    }
+    if (p && p.dimension.id === dim.id) {
+        const pl = p.location;
+        return { x: (pos.x + pl.x) / 2, y: pos.y, z: (pos.z + pl.z) / 2 };
+    }
+    return { x: pos.x + 8, y: pos.y, z: pos.z };
+}
+/** A solid block right next to the hunter, used when it has to "find" a resource. */
+function adjacentSolid(rt) {
+    const f = feetCell(rt.e.location);
+    const dim = rt.e.dimension;
+    const order = [
+        [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [1, 1, 0], [-1, 1, 0], [0, 1, 1], [0, 1, -1], [0, -1, 0],
+    ];
+    for (const [dx, dy, dz] of order) {
+        const c = { x: f.x + dx, y: f.y + dy, z: f.z + dz };
+        if (classify(blockIdAt(dim, c)) !== SOLID || lavaAround(rt, c))
+            continue;
+        if (dy < 0 && !standable(classify(blockIdAt(dim, { x: c.x, y: c.y - 1, z: c.z }))))
+            continue; // would fall
+        return c;
+    }
+    return undefined;
+}
+/** Find, walk to (digging if needed) and mine a resource. Falls back to exploring, then to "finding" it. */
+export function gatherTick(rt, res, count, p) {
+    const t = now();
+    const dim = rt.e.dimension;
+    let g = rt.gather;
+    if (!g || g.res !== res) {
+        g = rt.gather = { res, need: count, got: 0, phase: "scan", cands: [], black: new Set(), tries: 0, phaseSince: t };
+    }
+    g.need = count;
+    const types = resTypes(res);
+    switch (g.phase) {
+        case "scan": {
+            holdStill(rt);
+            if (!g.scan) {
+                const pos = rt.e.location;
+                const [y0, y1] = resY(res, Math.floor(pos.y), dim.id);
+                const black = g.black;
+                g.scan = new ScanJob(dim, pos, types, CFG.SEARCH_RADIUS, y0, y1, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && !lavaAround(rt, q));
+            }
+            if (!g.scan.step(4))
+                return;
+            g.cands = g.scan.results.slice(0, 24);
+            g.scan = undefined;
+            if (g.cands.length === 0) {
+                g.tries++;
+                g.phase = g.tries >= CFG.EXPLORE_TRIES ? "cheat" : "explore";
+                g.explore = undefined;
+                g.target = undefined;
+                g.phaseSince = t;
+                dlog(`${rt.s.name}: no ${res} nearby (${g.phase})`);
+                return;
+            }
+            nextTarget(g);
+            return;
+        }
+        case "path": {
+            const tg = g.target;
+            if (!tg || !types.includes(blockIdAt(dim, tg))) {
+                nextTarget(g);
+                return;
+            }
+            rt.mover.go(rt, goalMine(tg), "mine:" + ckey(tg), { speed: CFG.WALK_SPEED });
+            const st = rt.mover.tick(rt);
+            if (!rt.mining)
+                rt.hand = handToolFor(rt.s.gear, blockIdAt(dim, tg)) || undefined;
+            if (st === "arrived") {
+                g.phase = "mine";
+                g.phaseSince = t;
+            }
+            else if (st === "failed" || t - g.phaseSince > 600) {
+                g.black.add(ckey(tg));
+                nextTarget(g);
+            }
+            return;
+        }
+        case "mine": {
+            const tg = g.target;
+            if (!tg) {
+                nextTarget(g);
+                return;
+            }
+            const r = mineTick(rt, tg);
+            if (r === "working")
+                return;
+            if (r === "fail") {
+                g.black.add(ckey(tg));
+                nextTarget(g);
+                return;
+            }
+            g.got++;
+            const more = connected(rt, tg, types);
+            if (more) {
+                g.target = more;
+                const f = feetCell(rt.e.location);
+                g.phase = goalMine(more).test(f.x, f.y, f.z) ? "mine" : "path";
+                g.phaseSince = t;
+            }
+            else {
+                nextTarget(g);
+            }
+            return;
+        }
+        case "explore": {
+            if (!g.explore)
+                g.explore = pickExplorePoint(rt, res, p);
+            const ex = g.explore;
+            rt.mover.go(rt, goalNear(ex, 2, -2, 2), `explore:${Math.floor(ex.x)},${Math.floor(ex.z)}`, {
+                speed: CFG.WALK_SPEED,
+                noPlace: true, // don't burn blocks bridging just to look around
+            });
+            const st = rt.mover.tick(rt);
+            if (st === "arrived" || st === "failed" || (st === "partial" && t - g.phaseSince > 200) || t - g.phaseSince > 500) {
+                g.phase = "scan";
+                g.explore = undefined;
+                g.phaseSince = t;
+            }
+            return;
+        }
+        case "cheat": {
+            // Nothing within reach of the player's area: dig into the nearest wall and "find" some.
+            if (!g.target)
+                g.target = adjacentSolid(rt);
+            if (g.target) {
+                const r = mineTick(rt, g.target);
+                if (r === "working")
+                    return;
+            }
+            else if (t - g.phaseSince < 20) {
+                holdStill(rt);
+                return;
+            }
+            const n = Math.max(1, Math.min(count, CFG.CHEAT_BATCH));
+            const item = cheatItem(res, dim.id);
+            invAdd(rt.s, item, n);
+            rt.handHold = { item, until: t + 30 };
+            sound(dim, "random.pop", rt.e.location, 0.8, 1);
+            dlog(`${rt.s.name} found ${n} ${item}`);
+            g.tries = CFG.EXPLORE_TRIES - 1;
+            g.target = undefined;
+            g.phase = "scan";
+            g.phaseSince = t;
+            return;
+        }
+    }
+}
+// ---------------------------------------------------------------- water bucket
+function isSource(rt, p) {
+    try {
+        const b = rt.e.dimension.getBlock(p);
+        if (!b || b.typeId !== "minecraft:water")
+            return false;
+        const depth = b.permutation.getState("liquid_depth");
+        return depth === undefined || depth === 0;
+    }
+    catch {
+        return false;
+    }
+}
+/** Find a real water source nearby and scoop it into the bucket. */
+export function fillTick(rt, p) {
+    const t = now();
+    const s = rt.s;
+    const dim = rt.e.dimension;
+    if (dim.id === "minecraft:nether") {
+        s.waterRetryAt = t + CFG.WATER_RETRY;
+        return;
+    }
+    let g = rt.fill;
+    if (!g)
+        g = rt.fill = { res: "building", need: 1, got: 0, phase: "scan", cands: [], black: new Set(), tries: 0, phaseSince: t };
+    switch (g.phase) {
+        case "scan": {
+            holdStill(rt);
+            if (!g.scan) {
+                const pos = rt.e.location;
+                const black = g.black;
+                // look well above too: it is often underground when it wants water
+                g.scan = new ScanJob(dim, pos, ["minecraft:water"], CFG.SEARCH_RADIUS, Math.floor(pos.y) - 16, Math.floor(pos.y) + 48, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && isSource(rt, q));
+            }
+            if (!g.scan.step(4))
+                return;
+            g.cands = g.scan.results.slice(0, 12);
+            g.scan = undefined;
+            if (g.cands.length === 0) {
+                s.waterRetryAt = t + CFG.WATER_RETRY; // no water around: carry on and look again later
+                rt.fill = undefined;
+                dlog(`${s.name}: no water source nearby`);
+                return;
+            }
+            nextTarget(g);
+            return;
+        }
+        case "path": {
+            const tg = g.target;
+            if (!tg || !isSource(rt, tg)) {
+                nextTarget(g);
+                return;
+            }
+            rt.mover.go(rt, goalMine(tg), "water:" + ckey(tg), { speed: CFG.WALK_SPEED });
+            const st = rt.mover.tick(rt);
+            rt.hand = "minecraft:bucket";
+            if (st === "arrived") {
+                g.phase = "mine";
+            }
+            else if (st === "failed" || t - g.phaseSince > 600) {
+                g.black.add(ckey(tg));
+                nextTarget(g);
+            }
+            return;
+        }
+        default: {
+            const tg = g.target;
+            rt.fill = undefined;
+            if (!tg)
+                return;
+            const c = center(tg);
+            startSeq(rt, "fill bucket", [
+                { ticks: 6, hand: "minecraft:bucket", face: c },
+                {
+                    ticks: 10,
+                    anim: "swing",
+                    face: c,
+                    act: () => {
+                        if (!isSource(rt, tg))
+                            return false;
+                        try {
+                            dim.getBlock(tg)?.setType("minecraft:air");
+                        }
+                        catch {
+                            return false;
+                        }
+                        s.gear.bucket = 2;
+                        sound(dim, "bucket.fill_water", c, 1, 1);
+                    },
+                    hand: "minecraft:water_bucket",
+                },
+            ]);
+        }
+    }
+}
+// ---------------------------------------------------------------- dispatcher
+export function workTick(rt, plan, p) {
+    switch (plan.t) {
+        case "gather":
+            gatherTick(rt, plan.res, plan.count, p);
+            return;
+        case "craft_planks":
+            craftPlanks(rt, plan.logs);
+            return;
+        case "craft_sticks":
+            craftSticks(rt, plan.crafts);
+            return;
+        case "craft_table":
+            craftTableItem(rt);
+            return;
+        case "place_table":
+            placeStation(rt, "table");
+            return;
+        case "place_furnace":
+            placeStation(rt, "furnace");
+            return;
+        case "craft_goal":
+            craftGoal(rt, plan.goal);
+            return;
+        case "craft_furnace":
+            craftFurnace(rt);
+            return;
+        case "smelt":
+            smelt(rt, plan.count);
+            return;
+        case "fill_bucket":
+            fillTick(rt, p);
+            return;
+        case "done":
+            holdStill(rt);
+            if (p)
+                face(rt.e, p.getHeadLocation());
+            return;
+    }
+}

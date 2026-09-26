@@ -1,0 +1,17 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Hunter AI §7(Resources)",
+    "description": "Model, animations and spawn egg for the Hunter.",
+    "uuid": "ae6861a5-8ee0-4fcc-81c8-a6f06aebd931",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 21, 80]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "9be662f5-f6b0-45ae-9ef8-c894aa55a169",
+      "version": [1, 0, 0]
+    }
+  ]
+}
