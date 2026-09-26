@@ -35,11 +35,14 @@ export const CFG = {
     HEAL_EVERY: 20, // +1 health this often while walled in
     FLEE_DIST: 20,
     // ---- Iron golems ----
-    GOLEM_DETECT: 7,
-    GOLEM_PROVOKE_DIST: 4.5,
-    GOLEM_PILLAR: 4,
-    GOLEM_REACH: 5.5,
-    GOLEM_NOHIT_TIMEOUT: 600, // 30 seconds without landing a hit → give up
+    GOLEM_DETECT: 12, // notices golems this close
+    GOLEM_BUILD_DIST: 7, // starts pillaring once a golem is this close (or heading its way)
+    GOLEM_PILLAR: 4, // pillar height: a golem can't reach up here, the hunter's reach still can
+    GOLEM_PILLAR_MAX: 6, // builds higher if it still gets hit at the top
+    GOLEM_REACH: 6.5, // scripted reach from the pillar top down to the golem
+    GOLEM_CLIMB_TICKS: 4, // one block of pillar every this many ticks
+    GOLEM_WANDER_TIMEOUT: 160, // golem wandered off: climb down and re-engage after this long
+    GOLEM_NOHIT_TIMEOUT: 400, // golem close but never hittable: give up after this long
     GOLEM_IGNORE: 6000,
     // ---- Player towering while the hunter is low ----
     TOWER_RANGE: 5,
@@ -57,14 +60,15 @@ export const CFG = {
     STOCKPILE_MIN: 12,
     STOCKPILE_TARGET: 32,
     STOCKPILE_MAX: 64, // per block type
+    BLOCK_RESERVE: 4, // blocks kept back from everyday bridging/pillaring (golem pillar, emergency walls)
     EXPLORE_TRIES: 3,
     CHEAT_BATCH: 8,
-    CRAFT_TICKS: 16,
-    SMELT_TICKS: 14,
+    CRAFT_TICKS: 10,
+    SMELT_TICKS: 10,
     WATER_RETRY: 1200,
     // ---- Pathfinding ----
     ASTAR_MAX_NODES: 2600,
-    ASTAR_PER_TICK: 400, // node expansions per tick (also capped at ~3 ms per tick)
+    ASTAR_PER_TICK: 800, // node expansions per tick (also capped at ~3 ms per tick)
     MAX_DROP: 3,
     MAX_BREAK_TICKS: 240,
 };

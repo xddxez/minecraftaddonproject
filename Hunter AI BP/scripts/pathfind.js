@@ -16,6 +16,7 @@ export function goalNear(p, r, dyMin = -1, dyMax = 1) {
         return dy < dyMin ? dyMin - dy : dy > dyMax ? dy - dyMax : 0;
     };
     return {
+        target: { x: p.x, y: p.y, z: p.z },
         test: (x, y, z) => vd(y) === 0 && Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) <= r,
         h: (x, y, z) => Math.max(0, Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) - r) + vd(y) * 1.2,
     };
@@ -23,6 +24,7 @@ export function goalNear(p, r, dyMin = -1, dyMax = 1) {
 /** Stand where the block b can be mined (next to it, or it is just below / above within reach). */
 export function goalMine(b) {
     return {
+        target: { x: b.x + 0.5, y: b.y, z: b.z + 0.5 },
         test: (x, y, z) => {
             const dx = b.x - x;
             const dz = b.z - z;
@@ -226,7 +228,7 @@ export class PathJob {
                 else if (fc === HAZARD) {
                     // bridge over lava / fire by covering it
                     if (canPlace && (LAVA_SET.has(floorId) || floorId === "minecraft:fire" || floorId === "minecraft:soul_fire")) {
-                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 6 + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
                 else {
@@ -250,7 +252,7 @@ export class PathJob {
                     }
                     // or bridge across it
                     if (canPlace && (fc === AIR || fc === PASS || fc === WATER)) {
-                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 6 + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
             }
@@ -288,7 +290,7 @@ export class PathJob {
         if (canPlace && standable(floorC) && (hereC === AIR || hereC === PASS) && headroom < INF) {
             const jumpRoom = this.enterCost(x, y + 3, z);
             if (jumpRoom < INF)
-                this.push(x, y + 1, z, g + 2.5 + headroom + jumpRoom, PILLAR, used + 1, n.k);
+                this.push(x, y + 1, z, g + 4 + headroom + jumpRoom, PILLAR, used + 1, n.k);
         }
         // swim up / down
         if (hereC === WATER) {

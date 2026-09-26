@@ -161,7 +161,7 @@ export function walledMode(rt, p) {
         rt.wall = undefined;
         return;
     }
-    if (mineTick(rt, next) !== "working")
+    if (mineTick(rt, next, true) !== "working")
         W.placed = W.placed.filter((c) => !sameCell(c, next));
 }
 /** Get away from something (a golem that hit it). */

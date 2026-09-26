@@ -1,5 +1,5 @@
 import { system } from "@minecraft/server";
-import { AIR, HARD, HAZARD, PASS, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, placeSound, replaceable, toolFor, } from "./blocks.js";
+import { AIR, HARD, HAZARD, PASS, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, isPlaceableBlock, placeSound, replaceable, toolFor, } from "./blocks.js";
 import { armorItem, toolItem } from "./items.js";
 import { collect, invAdd, takeBuildingBlock } from "./session.js";
 import { blockIdAt, center, ckey, face, now, run, sound } from "./util.js";
@@ -171,8 +171,11 @@ export function handToolFor(g, blockId) {
     return "";
 }
 // ---------------------------------------------------------------- mining & placing
-/** Mine a block with a vanilla-like break time. Call every tick until it returns "done". */
-export function mineTick(rt, pos) {
+/**
+ * Mine a block with a vanilla-like break time. Call every tick until it returns "done".
+ * own = a block the hunter placed itself: it always gets that block back (no tool needed).
+ */
+export function mineTick(rt, pos, own = false) {
     const dim = rt.e.dimension;
     const id = blockIdAt(dim, pos);
     const c = classify(id);
@@ -202,16 +205,16 @@ export function mineTick(rt, pos) {
     if (m.left > 0)
         return "working";
     rt.mining = undefined;
-    breakBlock(rt, pos, id);
+    breakBlock(rt, pos, id, own);
     return "done";
 }
 /** Break a block like a player would (particles + sound) and keep what it drops. */
-export function breakBlock(rt, pos, id) {
+export function breakBlock(rt, pos, id, own = false) {
     const dim = rt.e.dimension;
     const bid = id ?? blockIdAt(dim, pos);
     if (!bid)
         return;
-    const drop = dropFor(bid, rt.s.gear.pickaxe);
+    const drop = own && isPlaceableBlock(bid) ? bid : dropFor(bid, rt.s.gear.pickaxe);
     if (!run(dim, `setblock ${pos.x} ${pos.y} ${pos.z} air destroy`)) {
         try {
             dim.getBlock(pos)?.setType("minecraft:air");

@@ -127,12 +127,13 @@ export function chaseMode(rt, p) {
         // far away: head their way in chunks
         const k = 24 / dh;
         const wp = { x: pos.x + (pl.x - pos.x) * k, y: pos.y + clamp(pl.y - pos.y, -8, 8), z: pos.z + (pl.z - pos.z) * k };
-        rt.mover.go(rt, goalNear(wp, 3, -6, 6), `wp:${Math.round(wp.x / 4)},${Math.round(wp.z / 4)}`, { speed: CFG.RUN_SPEED });
+        rt.mover.go(rt, goalNear(wp, 3, -6, 6), `wp:${Math.round(wp.x / 4)},${Math.round(wp.z / 4)}`, { speed: CFG.RUN_SPEED, reserve: CFG.GOLEM_PILLAR });
     }
     else {
         const pf = feetCell(pl);
         rt.mover.go(rt, goalNear({ x: pl.x, y: pf.y, z: pl.z }, 1.6, -1, 1), `p:${pf.x >> 1},${pf.y},${pf.z >> 1}`, {
             speed: CFG.RUN_SPEED,
+            reserve: 0, // closing in on the player: spend everything
         });
     }
     const st = rt.mover.tick(rt);
@@ -247,7 +248,7 @@ export function descendOnce(rt, placed) {
     const idx = placed.findIndex((c) => sameCell(c, below));
     if (idx < 0)
         return "done";
-    const r = mineTick(rt, below);
+    const r = mineTick(rt, below, true);
     if (r !== "working")
         placed.splice(idx, 1);
     return "working";

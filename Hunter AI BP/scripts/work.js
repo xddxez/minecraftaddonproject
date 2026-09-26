@@ -500,7 +500,7 @@ export function gatherTick(rt, res, count, p) {
                 const black = g.black;
                 g.scan = new ScanJob(dim, pos, types, CFG.SEARCH_RADIUS, y0, y1, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && !lavaAround(rt, q));
             }
-            if (!g.scan.step(4))
+            if (!g.scan.step(16))
                 return;
             g.cands = g.scan.results.slice(0, 24);
             g.scan = undefined;
@@ -640,7 +640,7 @@ export function fillTick(rt, p) {
                 // look well above too: it is often underground when it wants water
                 g.scan = new ScanJob(dim, pos, ["minecraft:water"], CFG.SEARCH_RADIUS, Math.floor(pos.y) - 16, Math.floor(pos.y) + 48, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && isSource(rt, q));
             }
-            if (!g.scan.step(4))
+            if (!g.scan.step(16))
                 return;
             g.cands = g.scan.results.slice(0, 12);
             g.scan = undefined;

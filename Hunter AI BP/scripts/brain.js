@@ -3,7 +3,7 @@ import { applyEquipment, seqTick, setAI, setBlocking } from "./actions.js";
 import { CFG } from "./config.js";
 import { lavaEscape, mlgTick, unstick, vehicleTick } from "./extras.js";
 import { chaseMode, combatMode, towerCondition, towerKeep, towerMode } from "./fight.js";
-import { golemMode, golemScan, startGolem } from "./golem.js";
+import { golemBusy, golemMode, golemScan, startGolem } from "./golem.js";
 import { hasWeapon, toolItem, weaponItem } from "./items.js";
 import { Mover } from "./mover.js";
 import { fullyGeared, nextPlan, planLabel, usesFurnace, usesTable } from "./planner.js";
@@ -54,6 +54,13 @@ function decide(rt, p, lastTower) {
             return "walled";
         rt.wall = undefined;
     }
+    // mid golem fight (up a pillar, climbing down, collecting): see it through — the pillar top is the
+    // safest place to be, even at low health
+    if (rt.golem) {
+        if (golemBusy(rt))
+            return "golem";
+        rt.golem = undefined;
+    }
     let d = Number.POSITIVE_INFINITY;
     if (p) {
         try {
@@ -92,8 +99,6 @@ function decide(rt, p, lastTower) {
             return "combat";
         return "flee";
     }
-    if (rt.golem)
-        return "golem";
     const golem = golemScan(rt);
     if (golem) {
         startGolem(rt, golem);

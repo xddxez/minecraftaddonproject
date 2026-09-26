@@ -1,7 +1,7 @@
 import { holdStill, inWater, jump, mineTick, placeBlock, setVelH, toolsOf, waterPush } from "./actions.js";
-import { HARD, HAZARD, SOLID, classify, standable } from "./blocks.js";
+import { HARD, HAZARD, SOLID, classify, enterable, standable } from "./blocks.js";
 import { CFG } from "./config.js";
-import { BRIDGE, DIGDOWN, DROP, PILLAR, PathJob, SWIM, UP } from "./pathfind.js";
+import { BRIDGE, DIGDOWN, DROP, PILLAR, PathJob, SWIM, UP, WALK } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
 import { blockIdAt, distH, face, feetCell, now, yawTo } from "./util.js";
 function requiredCells(p, s) {
@@ -74,7 +74,8 @@ export class Mover {
         this.lastGoal = goal;
         this.lastOpts = {
             canDig: this.canDig,
-            blocks: opts.noPlace ? 0 : buildingCount(rt.s),
+            // keep a few blocks back (golem pillar, emergency walls) unless told to spend everything
+            blocks: opts.noPlace ? 0 : Math.max(0, buildingCount(rt.s) - (opts.reserve ?? CFG.BLOCK_RESERVE)),
             tools: toolsOf(rt.s.gear),
         };
         this.job = new PathJob(rt.e.dimension, start, goal, this.lastOpts);
@@ -103,11 +104,26 @@ export class Mover {
                     const wet = inWater(rt.e); // floating bobs up and down, so be looser vertically in water
                     const tolY = wet ? 2.5 : 0.8;
                     let joined = here.x === job.start.x && here.z === job.start.z && wet && Math.abs(here.y - job.start.y) <= 3;
-                    for (let j = 0; j < Math.min(12, this.path.length); j++) {
+                    for (let j = 0; j < this.path.length; j++) {
                         const st = this.path[j];
                         if (st.x === here.x && st.z === here.z && Math.abs(st.y - pos.y) < tolY) {
                             this.prev = st;
                             this.i = j + 1;
+                            joined = true;
+                        }
+                    }
+                    if (!joined) {
+                        // standing right next to the path: step onto the closest plain walking cell
+                        let best = -1;
+                        for (let j = 0; j < this.path.length; j++) {
+                            const st = this.path[j];
+                            if (st.kind !== WALK || Math.abs(st.x - here.x) > 1 || Math.abs(st.z - here.z) > 1 || st.y !== here.y)
+                                continue;
+                            best = j;
+                        }
+                        if (best >= 0) {
+                            this.prev = { x: here.x, y: here.y, z: here.z, kind: WALK };
+                            this.i = best;
                             joined = true;
                         }
                     }
@@ -116,7 +132,7 @@ export class Mover {
                         this.status = "planning";
                         this.job = new PathJob(rt.e.dimension, here, this.lastGoal, this.lastOpts);
                         this.jobKey = this.pathKey;
-                        holdStill(rt);
+                        this.drift(rt);
                         return this.status;
                     }
                 }
@@ -137,9 +153,71 @@ export class Mover {
         }
         if (this.status === "moving")
             return this.follow(rt);
-        if (this.status === "planning")
-            holdStill(rt);
+        if (this.status === "planning" || (this.status === "failed" && now() < this.failUntil))
+            this.drift(rt);
         return this.status;
+    }
+    /**
+     * No path yet (still thinking, or the last one failed): keep walking straight at the goal
+     * instead of standing still, as long as the next block is safe to walk into.
+     */
+    drift(rt) {
+        const e = rt.e;
+        const tg = this.lastGoal?.target;
+        if (!tg || now() < rt.knockUntil) {
+            holdStill(rt);
+            return;
+        }
+        const pos = e.location;
+        const dx = tg.x - pos.x;
+        const dz = tg.z - pos.z;
+        const dh = Math.hypot(dx, dz);
+        if (dh < 1.2) {
+            holdStill(rt);
+            return;
+        }
+        const ux = dx / dh;
+        const uz = dz / dh;
+        const f = feetCell(pos);
+        const nx = Math.floor(pos.x + ux * 0.8);
+        const nz = Math.floor(pos.z + uz * 0.8);
+        const dim = e.dimension;
+        const cls = (y) => classify(blockIdAt(dim, { x: nx, y, z: nz }));
+        let ok = false;
+        let up = false;
+        if (enterable(cls(f.y)) && enterable(cls(f.y + 1))) {
+            // flat or a short drop onto something solid
+            for (let d = 1; d <= CFG.MAX_DROP + 1; d++) {
+                const c = cls(f.y - d);
+                if (c === HAZARD)
+                    break;
+                if (standable(c)) {
+                    ok = true;
+                    break;
+                }
+                if (!enterable(c))
+                    break;
+            }
+        }
+        else if (standable(cls(f.y)) && enterable(cls(f.y + 1)) && enterable(cls(f.y + 2)) &&
+            enterable(classify(blockIdAt(dim, { x: f.x, y: f.y + 2, z: f.z })))) {
+            ok = true; // one block step up
+            up = true;
+        }
+        if (!ok || inWater(e)) {
+            holdStill(rt);
+            return;
+        }
+        const spd = Math.min(this.speed, dh);
+        setVelH(e, ux * spd, uz * spd);
+        try {
+            e.setRotation({ x: 0, y: yawTo(pos, { x: tg.x, y: pos.y, z: tg.z }) });
+        }
+        catch {
+            /* ignore */
+        }
+        if (up && e.isOnGround)
+            jump(e);
     }
     fail(rt, why = "blocked") {
         this.failReason = why;
