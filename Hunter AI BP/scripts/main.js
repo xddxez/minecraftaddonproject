@@ -1,16 +1,19 @@
 import { EquipmentSlot, system, world } from "@minecraft/server";
 import { setBlocking } from "./actions.js";
+import { startTeabag } from "./emote.js";
+import { defendMate } from "./team.js";
+import { strayGhost } from "./replay.js";
 import { grant } from "./adv.js";
 import { CHEST_BLOCKS } from "./blocks.js";
 import { openBook } from "./book.js";
 import { markPlayerChest } from "./chests.js";
-import { BOOK_ID, CFG, ENTITY_ID, RUNNER_ID } from "./config.js";
+import { BOOK_ID, CFG, ENTITY_ID, PLAYER_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
-import { allRuntimes, engageRunner, getGlobalGoal, giveBook, isHunterEntity, isRunnerEntity, loadSessions, onHunterDied, onPlayerTowered, reconcile, reconcileAll, rtForEntityId, setRunnerGoal, skipToTier, startHunt, startRunner, statusLines, stopAll, tickAll, } from "./sessions.js";
+import { allRuntimes, engageRunner, getGlobalGoal, giveBook, isHunterEntity, isRunnerEntity, loadSessions, onHunterDied, onPlayerTowered, reconcile, reconcileAll, rtForEntityId, setRunnerGoal, skipToTier, startHunt, startPlayer, startRunner, statusLines, stopAll, tickAll, welcomePlayer, requestFromPlayers, } from "./sessions.js";
 import { isDebug, now, peaceful, setDebug, sound } from "./util.js";
 // ---------------------------------------------------------------- lifecycle
 world.afterEvents.entitySpawn.subscribe((ev) => {
@@ -20,6 +23,14 @@ world.afterEvents.entitySpawn.subscribe((ev) => {
 world.afterEvents.entityLoad.subscribe((ev) => {
     if (isHunterEntity(ev.entity))
         reconcile(ev.entity);
+    else if (strayGhost(ev.entity)) {
+        try {
+            ev.entity.remove();
+        }
+        catch {
+            /* ignore */
+        }
+    }
 });
 function isPlayer(e) {
     try {
@@ -33,7 +44,7 @@ function isPlayer(e) {
 function creditedRunner(deadId, type, killer) {
     if (killer) {
         try {
-            if (isRunnerEntity(killer))
+            if (isRunnerEntity(killer) || killer.typeId === PLAYER_ID)
                 return rtForEntityId(killer.id);
             if (isPlayer(killer) || isHunterEntity(killer))
                 return undefined;
@@ -44,7 +55,7 @@ function creditedRunner(deadId, type, killer) {
     }
     // no killer (it fell, burned, got caught in a crystal blast...): whoever was fighting it
     for (const rt of allRuntimes()) {
-        if (rt.s.kind !== "runner")
+        if (rt.s.kind === "hunter")
             continue;
         if (rt.golem?.id === deadId || rt.runner?.fight?.id === deadId)
             return rt;
@@ -64,7 +75,7 @@ world.afterEvents.entityDie.subscribe((ev) => {
     catch {
         return;
     }
-    if (type === ENTITY_ID || type === RUNNER_ID) {
+    if (type === ENTITY_ID || type === RUNNER_ID || type === PLAYER_ID) {
         onHunterDied(dead);
         return;
     }
@@ -85,6 +96,19 @@ world.afterEvents.entityDie.subscribe((ev) => {
     catch {
         killer = undefined;
     }
+    // one of ours killed a player: teabag
+    if (type === "minecraft:player" && killer && loc) {
+        try {
+            if (isHunterEntity(killer)) {
+                const krt = rtForEntityId(killer.id);
+                if (krt)
+                    startTeabag(krt, loc);
+            }
+        }
+        catch {
+            /* ignore */
+        }
+    }
     const rt = creditedRunner(id, type, killer);
     if (rt)
         onRunnerKill(rt, dead, loc ?? rt.e.location);
@@ -103,11 +127,14 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         if (src && src.typeId === "minecraft:iron_golem")
             onGolemHitHunter(rt, src);
         // a player or a Hunter hit the Speedrunner (sword, arrow, anything): it fights back
-        if (rt.s.kind === "runner" && (isPlayer(src) || src?.typeId === ENTITY_ID))
+        if (rt.s.kind !== "hunter" && (isPlayer(src) || src?.typeId === ENTITY_ID))
             engageRunner(rt, src);
         // a hostile mob hit it: that one gets dealt with
         else if (src && !isPlayer(src) && !isHunterEntity(src))
             onBotHurtBy(rt, src);
+        // (and its teammate comes to help)
+        if (src && rt.s.kind !== "hunter" && !isHunterEntity(src))
+            defendMate(rt, src);
         return;
     }
     if (src && isHunterEntity(src)) {
@@ -136,7 +163,7 @@ world.afterEvents.entityHitEntity.subscribe((ev) => {
     if (!rt)
         return;
     // (a hit on its shield does no damage, but it still noticed who swung at it)
-    if (rt.s.kind === "runner" && isPlayer(a))
+    if (rt.s.kind !== "hunter" && isPlayer(a))
         engageRunner(rt, a);
     if (!rt.blocking)
         return;
@@ -174,7 +201,7 @@ world.afterEvents.projectileHitEntity.subscribe((ev) => {
     catch {
         src = undefined;
     }
-    if (rt.s.kind === "runner" && isPlayer(src))
+    if (rt.s.kind !== "hunter" && isPlayer(src))
         engageRunner(rt, src);
 });
 // A player placing a block right under their own feet is towering up.
@@ -271,6 +298,21 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
                 say(`§bA Speedrunner is joining. §7Goal: ${RUN_GOAL_LABEL[getGlobalGoal()]}`);
             }
             break;
+        case "hunter:kit":
+            if (p)
+                welcomePlayer(p, undefined, true);
+            break;
+        case "hunter:diamonds":
+            if (p)
+                requestFromPlayers(p, "diamond");
+            break;
+        case "hunter:player":
+            // /scriptevent hunter:player — a survival Player that plays the game forever
+            if (p) {
+                startPlayer(p);
+                say("§aA Player is joining the world.");
+            }
+            break;
         case "hunter:goal": {
             const g = parseGoal(ev.message);
             if (g)
@@ -311,3 +353,20 @@ system.runTimeout(() => {
     reconcileAll();
     system.runInterval(tickAll, 1);
 }, 20);
+
+// asking the Player bots for things in chat: "kit" (a starter kit) or "diamonds" (a few of them go
+// mining and bring you some). Chat events need Beta APIs; /scriptevent hunter:kit and
+// /scriptevent hunter:diamonds work either way.
+function chatRequest(pl, text) {
+    const m = String(text).toLowerCase();
+    if (/\bkit\b/.test(m))
+        system.run(() => welcomePlayer(pl, undefined, true));
+    else if (/diamond/.test(m))
+        system.run(() => requestFromPlayers(pl, "diamond"));
+}
+try {
+    /** @type {any} */ (world.afterEvents).chatSend.subscribe((ev) => chatRequest(ev.sender, ev.message));
+}
+catch {
+    /* (no Beta APIs: scriptevents only) */
+}

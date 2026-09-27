@@ -1,8 +1,9 @@
 import { system } from "@minecraft/server";
 import { ActionFormData, FormCancelationReason } from "@minecraft/server-ui";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
-import { getGlobalGoal, runnerCount, setRunnerGoal, startRunner, statusLines } from "./sessions.js";
+import { getGlobalGoal, runnerCount, setRunnerGoal, startPlayer, startRunner, statusLines } from "./sessions.js";
 import { peaceful } from "./util.js";
+import { replayList, startReplay, stopReplays } from "./replay.js";
 /**
  * The Speedrunner goal book: pick what every Speedrunner is trying to do, spawn one, or check on
  * how the runs are going.
@@ -41,7 +42,9 @@ export function openBook(p, tries = 0) {
         form.button(`${g === cur ? "§2» " : "§0"}${RUN_GOAL_LABEL[g]}${g === cur ? " «" : ""}\n§8${GOAL_HINT[g]}`, GOAL_ICON[g]);
     }
     form.button("§1Spawn a Speedrunner\n§8It appears in front of you", "textures/items/ender_pearl");
-    form.button("§8Speedrunner status", "textures/items/paper");
+    form.button("§2Spawn a Player\n§8Plays survival forever", "textures/items/bone");
+    form.button("§8Status", "textures/items/paper");
+    form.button("§5Replays\n§8Watch any of them again", "textures/items/ender_eye");
     form
         .show(p)
         .then((r) => {
@@ -65,16 +68,28 @@ export function openBook(p, tries = 0) {
             }
             return;
         }
-        if (i === RUN_GOALS.length + 1)
+        if (i === RUN_GOALS.length + 1) {
+            startPlayer(p);
+            try {
+                p.sendMessage("§7A Player is on its way. §8(it gears up, builds a house, tames a wolf and explores — forever)");
+            }
+            catch {
+                /* ignore */
+            }
+            return;
+        }
+        if (i === RUN_GOALS.length + 2)
             showStatus(p, 0);
+        if (i === RUN_GOALS.length + 3)
+            showReplays(p, 0);
     })
         .catch(() => undefined);
 }
 function showStatus(p, tries) {
-    const lines = statusLines().filter((l) => l.includes("[speedrunner]"));
+    const lines = statusLines().filter((l) => l.includes("[speedrunner]") || l.includes("[player]"));
     const form = new ActionFormData()
         .title("§l§3Speedrunners")
-        .body(lines.length > 0 ? lines.map((l) => l.replace(" [speedrunner]", "")).join("\n\n") : "No Speedrunners yet. Use its spawn egg or the button in the book.")
+        .body(lines.length > 0 ? lines.map((l) => l.replace(" [speedrunner]", "").replace(" [player]", " §8(player)§7")).join("\n\n") : "No Speedrunners yet. Use its spawn egg or the button in the book.")
         .button("§0Back");
     form
         .show(p)
@@ -87,4 +102,71 @@ function showStatus(p, tries) {
         openBook(p);
     })
         .catch(() => undefined);
+}
+
+const KIND_LABEL = { hunter: "Hunter", runner: "Speedrunner", player: "Player" };
+function fmt(sec) {
+    const m = Math.floor(sec / 60);
+    return `${m}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+}
+/** Pick whose replay to watch. */
+export function showReplays(p, tries = 0) {
+    const list = replayList();
+    const form = new ActionFormData().title("§l§5Replays");
+    form.body(list.length > 0 ? "Pick one: a ghost of it plays back exactly what it did, where it did it." : "Nothing recorded yet — the bots are recorded while they play.");
+    for (const r of list) {
+        if (r.win)
+            form.button(`§6${r.name} — winning run\n§8${r.win.label ?? ""} · ${fmt(r.run)} (sped up)`, "textures/items/nether_star");
+        else
+            form.button(`§0${r.name} §8(${KIND_LABEL[r.kind] ?? r.kind})\n§8last ${fmt(r.seconds)} recorded`, "textures/items/clock_item");
+    }
+    form.button("§cStop replays");
+    form.button("§0Back");
+    form.show(p).then((res) => {
+        if (res.canceled) {
+            if (res.cancelationReason === FormCancelationReason.UserBusy)
+                showLater(p, showReplays, tries);
+            return;
+        }
+        const i = res.selection ?? -1;
+        if (i >= 0 && i < list.length) {
+            const r = list[i];
+            if (r.win)
+                tell(p, startReplay(p, r.id, 0, 10));
+            else
+                pickLength(p, r, 0);
+            return;
+        }
+        if (i === list.length) {
+            stopReplays();
+            return;
+        }
+        openBook(p);
+    }).catch(() => undefined);
+}
+function pickLength(p, r, tries) {
+    const opts = [{ sec: 30, speed: 1, label: "Last 30 seconds" }, { sec: 120, speed: 1, label: "Last 2 minutes" }, { sec: 300, speed: 1, label: "Last 5 minutes" }];
+    if (r.run > 300)
+        opts.push({ sec: Math.floor(r.run), speed: 10, label: `Whole run (${fmt(r.run)}, 10x speed)` });
+    const form = new ActionFormData().title(`§l§5${r.name}`).body("How much do you want to watch?");
+    for (const o of opts)
+        form.button(o.label);
+    form.show(p).then((res) => {
+        if (res.canceled) {
+            if (res.cancelationReason === FormCancelationReason.UserBusy)
+                showLater(p, (pp, tt) => pickLength(pp, r, tt), tries);
+            return;
+        }
+        const o = opts[res.selection ?? -1];
+        if (o)
+            tell(p, startReplay(p, r.id, o.sec, o.speed));
+    }).catch(() => undefined);
+}
+function tell(p, msg) {
+    try {
+        p.sendMessage(msg);
+    }
+    catch {
+        /* ignore */
+    }
 }

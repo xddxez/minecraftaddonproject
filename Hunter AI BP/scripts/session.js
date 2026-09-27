@@ -46,6 +46,17 @@ export function newRunSession(id, dim, loc, goal) {
 export function isRunner(s) {
     return s.kind === "runner";
 }
+/** Speedrunners and Players: bots that play the game themselves (not hunters). */
+export function runnerLike(s) {
+    return s.kind === "runner" || s.kind === "player";
+}
+/** A survival "Player": same machinery as a Speedrunner, its goal is just to live. */
+export function newPlayerSession(id, dim, loc) {
+    const s = newRunSession(id, dim, loc, "survive");
+    s.kind = "player";
+    s.life = { phase: "start" };
+    return s;
+}
 /** Hard = full diamond, Impossible = full netherite (plus blocks to build with). Normal = nothing. */
 export function applyKit(s, kit) {
     s.kit = kit;
@@ -65,7 +76,7 @@ export function applyKit(s, kit) {
 export function resetForRespawn(s) {
     s.inv = {};
     s.gear = emptyGear();
-    if (s.kind !== "runner")
+    if (!runnerLike(s))
         s.name = randomName();
     s.hp = 20;
     s.table = undefined;
@@ -76,7 +87,7 @@ export function resetForRespawn(s) {
     s.waterRetryAt = undefined;
     s.stocking = undefined;
     s.deaths++;
-    if (s.kind === "runner")
+    if (runnerLike(s))
         return; // a player keeps their name (and just lost their stuff)
     if (s.kit && s.kit !== "normal")
         applyKit(s, s.kit);

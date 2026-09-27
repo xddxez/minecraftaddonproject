@@ -27,6 +27,10 @@ const ADV = {
     elder_down: ["Monument Raider", "challenge"],
     warden_down: ["It Spreads... Not Anymore", "challenge"],
     wither_down: ["Wither Slayer", "challenge"],
+    // the survival Player
+    home: ["Home Sweet Home", "task"],
+    wolf: ["Best Friends Forever", "task"],
+    outpost: ["Voluntary Exile", "goal"],
 };
 function say(msg) {
     try {

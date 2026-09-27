@@ -26,6 +26,11 @@
         "hunter:blastproof": {
           "type": "bool",
           "default": false
+        },
+        "hunter:crouch": {
+          "type": "bool",
+          "default": false,
+          "client_sync": true
         }
       }
     },
@@ -160,7 +165,7 @@
         "is_pushable_by_piston": true
       },
       "minecraft:nameable": {
-        "always_show": false,
+        "always_show": true,
         "allow_name_tag_renaming": false
       },
       "minecraft:persistent": {},

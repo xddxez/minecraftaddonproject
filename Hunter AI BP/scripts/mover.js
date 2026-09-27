@@ -1,3 +1,4 @@
+import { isWoodDoor, openDoorAt } from "./doors.js";
 import { holdStill, inWater, jump, mineTick, placeBlock, setVelH, toolsOf, waterPush } from "./actions.js";
 import { HARD, HAZARD, SOLID, WATER as WATER_CLS, classify, enterable, standable } from "./blocks.js";
 import { CFG } from "./config.js";
@@ -393,6 +394,10 @@ export class Mover {
         if (distH(pos, { x: s.x + 0.5, y: 0, z: s.z + 0.5 }) > 3.2 && distH(pos, { x: p.x + 0.5, y: 0, z: p.z + 0.5 }) > 3.2) {
             return this.fail(rt, "drifted");
         }
+        // 0) doors on the way: open them
+        for (const c of requiredCells(p, s))
+            if (isWoodDoor(blockIdAt(dim, c)))
+                openDoorAt(rt, c);
         // 1) clear the way (dig), never touch hazards
         for (const c of requiredCells(p, s)) {
             const cl = classify(blockIdAt(dim, c));

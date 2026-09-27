@@ -38,7 +38,10 @@
           "bob_controller",
           "damage_nearby_mobs_controller",
           "bow_and_arrow_controller",
-          "use_item_progress_controller"
+          "use_item_progress_controller",
+          {
+            "hunter_crouch": "query.property('hunter:crouch')"
+          }
         ]
       },
       "animations": {
@@ -72,7 +75,8 @@
         "use_item_progress_controller": "controller.animation.humanoid.use_item_progress",
         "hunter_swing": "animation.hunter.swing",
         "hunter_craft": "animation.hunter.craft",
-        "hunter_shield": "animation.hunter.shield_block"
+        "hunter_shield": "animation.hunter.shield_block",
+        "hunter_crouch": "animation.hunter.crouch"
       },
       "render_controllers": [
         "controller.render.hunter_speedrunner"

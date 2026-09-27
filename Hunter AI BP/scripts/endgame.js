@@ -1,3 +1,4 @@
+import { bedBlast } from "./beds.js";
 import { BlockPermutation, EntityDamageCause, system } from "@minecraft/server";
 import { holdStill, jump, setAI, setBlocking, swing } from "./actions.js";
 import { grant } from "./adv.js";
@@ -615,6 +616,9 @@ function fightDragon(rt, dragon, ES) {
     const f = fountain(dim);
     const stand = { x: f.x + 4, y: f.y, z: f.z };
     const dc = centerOf(dragon);
+    // down on the portal: a bed by its head
+    if (bedBlast(rt, dragon, f))
+        return;
     const eye = e.getHeadLocation();
     const d = dist(eye, dc);
     if (d <= 7 && lineOfSight(rt, dragon)) {

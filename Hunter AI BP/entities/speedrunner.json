@@ -26,6 +26,11 @@
         "hunter:blastproof": {
           "type": "bool",
           "default": false
+        },
+        "hunter:crouch": {
+          "type": "bool",
+          "default": false,
+          "client_sync": true
         }
       }
     },

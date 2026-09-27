@@ -1,3 +1,4 @@
+import { isProtected } from "./doors.js";
 import { AIR, HARD, HAZARD, LAVA_SET, PASS, SOLID, WATER, breakTicks, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
 // Move kinds
@@ -263,6 +264,8 @@ export class PathJob {
             return this.goal.dry ? 2 : 0.3;
         if (c !== SOLID || !this.opts.canDig)
             return INF;
+        if (isProtected(this.view.dim.id, x, y, z))
+            return INF; // (someone's house: never dug through)
         if (this.lavaNear(x, y, z))
             return INF;
         return 1 + breakTicks(id, this.opts.tools) / 4.5;

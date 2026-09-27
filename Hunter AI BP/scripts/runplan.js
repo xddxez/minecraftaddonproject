@@ -64,7 +64,7 @@ function tablePlan(s) {
 function smeltPlan(s, tableNear, furnaceNear, raw, input, output) {
     const fuel = Math.ceil(raw / 8);
     if (inv(s, COAL) < fuel)
-        return { t: "gather", res: "coal", count: fuel - inv(s, COAL) + 1 };
+        return { t: "gather", res: "coal", count: fuel - inv(s, COAL) + 3 }; // (+ a couple for torches)
     if (!furnaceNear) {
         if (inv(s, FURNACE) > 0)
             return { t: "place_furnace" };
@@ -93,6 +93,17 @@ function woodPlan(s, planks, sticks, tableNear) {
     if (stickCrafts > 0)
         return { t: "craft_sticks", crafts: stickCrafts };
     return undefined;
+}
+/** Torches for the dark: coal and a stick make four. (Once it has a few, nothing to do.) */
+export function torchPlan(s, tableNear) {
+    if (inv(s, "minecraft:torch") >= 4 || (s.torchesMade ?? 0) >= 48)
+        return undefined;
+    if (inv(s, COAL) < 1)
+        return { t: "gather", res: "coal", count: 2 };
+    const wood = woodPlan(s, 0, 1, tableNear);
+    if (wood)
+        return wood;
+    return { t: "craft_item", out: "minecraft:torch", outCount: 4, uses: { [COAL]: 1, "minecraft:stick": 1 }, table: false, label: "making torches" };
 }
 /** The Speedrunner's next step toward its gear (and the optional golden apples). */
 export function runnerPlan(s, tableNear, furnaceNear, t, restock) {
@@ -136,10 +147,14 @@ export function runnerPlan(s, tableNear, furnaceNear, t, restock) {
         if (ingots < r.iron) {
             if (rawIron > 0)
                 return smeltPlan(s, tableNear, furnaceNear, rawIron, RAW_IRON, INGOT);
+            // heading down the mines: a few torches first (coal + a stick make four)
+            const torches = torchPlan(s, tableNear);
+            if (torches)
+                return torches;
             const want = Math.max(r.iron, batch(s, "iron", 11));
             // it'll need coal to smelt it: grab some on the way (it's everywhere)
             if (inv(s, COAL) < Math.ceil(want / 8))
-                return { t: "gather", res: "coal", count: Math.ceil(want / 8) - inv(s, COAL) + 1 };
+                return { t: "gather", res: "coal", count: Math.ceil(want / 8) - inv(s, COAL) + 3 }; // (+ a couple for torches)
             return { t: "gather", res: "iron", count: Math.max(1, want - ingots) };
         }
     }

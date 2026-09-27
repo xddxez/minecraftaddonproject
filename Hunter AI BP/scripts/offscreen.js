@@ -160,7 +160,13 @@ function endStep(s, O, t) {
             wait(O, "crystals", "shooting end crystals", rnd(600, 1000), t);
             return undefined;
         case "crystals":
-            wait(O, "dragon", "fighting the dragon", rnd(1600, 2600), t);
+            // (beds make short work of it)
+            if (inv(s, "minecraft:bed") >= 3) {
+                invTake(s, "minecraft:bed", Math.min(4, inv(s, "minecraft:bed")));
+                wait(O, "dragon", "bed-blasting the dragon", rnd(500, 900), t);
+            }
+            else
+                wait(O, "dragon", "fighting the dragon", rnd(1600, 2600), t);
             return undefined;
         default:
             grant(s, "monster_hunter");

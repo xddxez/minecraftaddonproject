@@ -5,6 +5,8 @@
  */
 export const ENTITY_ID = "hunter:hunter";
 export const RUNNER_ID = "hunter:speedrunner";
+/** The survival AI ("Player"): plays Minecraft forever. */
+export const PLAYER_ID = "hunter:player";
 export const BOOK_ID = "hunter:goal_book";
 export const TARGET_TAG = "hunter_target";
 /** Players a Speedrunner is fighting (its built-in melee AI only goes for these). */

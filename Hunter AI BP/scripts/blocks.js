@@ -65,6 +65,8 @@ function computeClass(id) {
     if (PASS_SET.has(id))
         return PASS;
     const n = bare(id);
+    if (n.endsWith("_door") && !n.startsWith("iron"))
+        return PASS; // (bots open wooden doors to walk through)
     for (const s of PASS_SUFFIX)
         if (n.endsWith(s))
             return PASS;
@@ -78,6 +80,8 @@ export function enterable(c) {
 }
 /** Can a block be placed into this cell (bridging over lava/water is allowed). */
 export function replaceable(id) {
+    if (id.endsWith("_door"))
+        return false;
     const c = classify(id);
     return c === AIR || c === PASS || c === WATER || LAVA_SET.has(id) || FIRE_SET.has(id);
 }
@@ -270,6 +274,8 @@ export function dropFor(id, pickTier) {
         case "deepslate_gold_ore": return M("raw_gold");
         case "nether_gold_ore": return M("gold_nugget");
         case "web": return M("string");
+        case "sand": return M("sand");
+        case "red_sand": return M("sand");
         case "lit_furnace": return M("furnace");
     }
     if (KEEP_SELF.has(id))

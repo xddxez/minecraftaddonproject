@@ -26,7 +26,7 @@ function gearValue(tier) {
 export function itemValue(rt, id) {
     const s = rt.s;
     const g = s.gear;
-    const runner = s.kind === "runner";
+    const runner = s.kind === "runner" || s.kind === "player";
     let m = TOOL_RE.exec(id);
     if (m) {
         const tier = TOOL_TIER[m[1]];
@@ -46,6 +46,8 @@ export function itemValue(rt, id) {
             return g.bucket < 2 ? 60 : 0;
         case "minecraft:end_crystal":
             return 90;
+        case "minecraft:bed":
+            return runner ? 60 : 0;
         case "minecraft:obsidian":
             return 40;
         case "minecraft:golden_apple":
@@ -187,7 +189,7 @@ export function takeItem(rt, item) {
 /** Items it must leave alone: gold it threw to a piglin, and (for a Hunter) a dead Hunter's loot. */
 function offLimits(rt, item) {
     try {
-        return item.hasTag(THROWN_TAG) || (rt.s.kind !== "runner" && item.hasTag(DEATH_TAG));
+        return item.hasTag(THROWN_TAG) || (rt.s.kind === "hunter" && item.hasTag(DEATH_TAG));
     }
     catch {
         return true;
@@ -213,7 +215,7 @@ export function pickupScan(rt, allowDetour) {
         return undefined;
     rt.lastPickScan = t;
     const e = rt.e;
-    const runner = rt.s.kind === "runner";
+    const runner = rt.s.kind === "runner" || rt.s.kind === "player";
     let items;
     try {
         items = e.dimension.getEntities({ type: "minecraft:item", location: e.location, maxDistance: runner ? CFG.PICKUP_SCAN_RUNNER : CFG.PICKUP_SCAN });

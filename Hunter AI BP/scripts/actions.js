@@ -1,3 +1,4 @@
+import { isProtected } from "./doors.js";
 import { system } from "@minecraft/server";
 import { AIR, HARD, HAZARD, PASS, SOLID, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, placeSound, replaceable, toolFor, } from "./blocks.js";
 import { armorItem, toolItem } from "./items.js";
@@ -219,6 +220,8 @@ export function handToolFor(g, blockId) {
 /** Mine a block with a vanilla-like break time. Call every tick until it returns "done". */
 export function mineTick(rt, pos) {
     const dim = rt.e.dimension;
+    if (isProtected(dim.id, pos.x, pos.y, pos.z))
+        return "fail"; // (someone's house)
     const id = blockIdAt(dim, pos);
     const c = classify(id);
     if (c === AIR || c === PASS || c === WATER) {
@@ -271,7 +274,7 @@ export function breakBlock(rt, pos, id) {
     if (!bid)
         return;
     let drop = dropFor(bid, rt.s.gear.pickaxe);
-    if (rt.s.kind === "runner") {
+    if (rt.s.kind === "runner" || rt.s.kind === "player") {
         // what a player digging for these is after
         if (bid === "minecraft:gravel")
             drop = Math.random() < 0.4 ? "minecraft:flint" : undefined;

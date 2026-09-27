@@ -1,3 +1,4 @@
+import { doorTick } from "./doors.js";
 import { world } from "@minecraft/server";
 import { applyEquipment, holdStill, inWater, setAI, setBlocking } from "./actions.js";
 import { checkOwned } from "./adv.js";
@@ -17,10 +18,14 @@ import { buildingCount } from "./session.js";
 import { fleeMode, hideMode, retreatMode, startHide } from "./survive.js";
 import { alive, dist, dlog, face, now } from "./util.js";
 import { workStep } from "./work.js";
+import { emoteBusy, emoteTick } from "./emote.js";
+import { lootTask } from "./loot.js";
+import { torchTick } from "./torch.js";
+import { recordTick } from "./replay.js";
 export function createRT(s, e) {
     const t = now();
     // properties are saved with the entity: start from a known state (never stuck invulnerable)
-    for (const k of ["hunter:frozen", "hunter:blocking", "hunter:mlg", "hunter:golem_alert", "hunter:blastproof"]) {
+    for (const k of ["hunter:frozen", "hunter:blocking", "hunter:mlg", "hunter:golem_alert", "hunter:blastproof", "hunter:crouch"]) {
         try {
             if (e.getProperty(k) === true)
                 e.setProperty(k, false);
@@ -78,7 +83,7 @@ export function createRT(s, e) {
         crystalAt: -9999,
         blastUntil: 0,
         blastOn: false,
-        runner: s.kind === "runner"
+        runner: s.kind === "runner" || s.kind === "player"
             ? { task: "", travelFails: 0, lastLootScan: -9999, lastSpawnHelp: -9999, exploreLegs: 0, netherSince: 0, lastScan: -9999 }
             : undefined,
     };
@@ -290,6 +295,9 @@ function defaultHand(rt, p) {
 function gatherMode(rt, p) {
     setAI(rt, "scripted");
     setBlocking(rt, false);
+    // a chest close by (a village, a shipwreck...): smash it open and grab the good stuff
+    if (lootTask(rt, 16))
+        return;
     if (workStep(rt, p, nextPlan))
         return;
     // fully geared, nothing to do: stand and stare
@@ -355,6 +363,10 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
         finish(rt, p);
         return;
     }
+    if (emoteBusy(rt)) {
+        finish(rt, p);
+        return;
+    }
     blastproofTick(rt);
     if (now() % 20 === 0)
         checkOwned(rt.s);
@@ -371,7 +383,7 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
     maybeEat(rt, rt.runner?.fight || rt.golem ? 14 : 12, warden && rt.golem?.phase === "poke");
     if (warden && rt.golem?.phase !== "provoke")
         maybeDrink(rt);
-    const runner = rt.s.kind === "runner";
+    const runner = rt.s.kind === "runner" || rt.s.kind === "player";
     const mode = runner ? decideRunner(rt, p, lastTower) : decide(rt, p, lastTower);
     if (mode !== rt.mode)
         enterMode(rt, mode);
@@ -418,6 +430,10 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
     finish(rt, p);
 }
 function finish(rt, p) {
+    emoteTick(rt);
+    torchTick(rt);
+    doorTick(rt);
+    recordTick(rt);
     const eating = eatTick(rt);
     if (eating)
         rt.hand = eating; // (it can keep walking/fighting while it eats, like a player)

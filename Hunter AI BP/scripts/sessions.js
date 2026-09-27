@@ -1,17 +1,21 @@
-import { GameMode, ItemStack, system, world } from "@minecraft/server";
+import { EquipmentSlot, GameMode, ItemStack, system, world } from "@minecraft/server";
 import { ActionFormData, FormCancelationReason } from "@minecraft/server-ui";
 import { AIR, HARD, HAZARD, LAVA_SET, PASS, WATER, classify, standable } from "./blocks.js";
 import { checkOwned } from "./adv.js";
+import { takeMateAlong, teamTick } from "./team.js";
+import { onPlayerDied } from "./life.js";
+import { replayTick, stopReplays } from "./replay.js";
 import { createRT, tickHunter } from "./brain.js";
-import { BOOK_ID, CFG, DEATH_TAG, DP_SESSION, ENTITY_ID, RUNNER_ID, RUNNER_TAG, SESSION_DP_PREFIX, TARGET_TAG, WORLD_DP, WORLD_GOAL_DP, WORLD_INDEX_DP, } from "./config.js";
+import { BOOK_ID, CFG, DEATH_TAG, DP_SESSION, ENTITY_ID, PLAYER_ID, RUNNER_ID, RUNNER_TAG, SESSION_DP_PREFIX, TARGET_TAG, THROWN_TAG, WORLD_DP, WORLD_GOAL_DP, WORLD_INDEX_DP, } from "./config.js";
 import { endPlatform } from "./endgame.js";
 import { KITS, PLAN, applyGoal, armorItem, bucketItem, goalTier, toolItem } from "./items.js";
 import { dimLabel, offStep, playersIn, startOff, worthShowing } from "./offscreen.js";
 import { arrivalPortal, buildPortalAt, existingPortal, frontCell, portalIntact } from "./portal.js";
 import { formatTime, setTransferHook } from "./runner.js";
-import { RUN_GOALS, RUN_GOAL_LABEL, applyKit, buildingCount, invAdd, newRunSession, newSession, resetForRespawn, takeBuildingBlock, } from "./session.js";
+import { RUN_GOALS, RUN_GOAL_LABEL, applyKit, buildingCount, invAdd, newPlayerSession, newRunSession, newSession, resetForRespawn, takeBuildingBlock, } from "./session.js";
 import { dropPreload, ensureArea, isLoaded, preload, removeArea } from "./travel.js";
-import { alive, blockIdAt, clamp, dist, distH, dlog, isDebug, now, sound } from "./util.js";
+import { clanName } from "./team.js";
+import { alive, blockIdAt, clamp, dist, distH, dlog, face, isDebug, now, sound } from "./util.js";
 const sessions = new Map();
 const runtimes = new Map();
 const towerTicks = new Map();
@@ -190,10 +194,19 @@ export function rtForEntityId(id) {
 export function allRuntimes() {
     return runtimes.values();
 }
+export function allSessions() {
+    return sessions.values();
+}
+export function runtimeOf(sessionId) {
+    return runtimes.get(sessionId);
+}
+export function say(msg) {
+    broadcast(msg);
+}
 /** Either of our mobs (Hunter or Speedrunner). */
 export function isHunterEntity(e) {
     try {
-        return e.typeId === ENTITY_ID || e.typeId === RUNNER_ID;
+        return e.typeId === ENTITY_ID || e.typeId === RUNNER_ID || e.typeId === PLAYER_ID;
     }
     catch {
         return false;
@@ -236,28 +249,29 @@ export function huntable(p) {
  * spectating, in creative or offline, the closest player who is actually playing.
  */
 function targetOf(s) {
-    const all = world.getAllPlayers();
-    const players = all.filter((pl) => huntable(pl) && playerAlive(pl));
-    let p = players.find((pl) => pl.id === s.targetId) ?? players.find((pl) => pl.name === s.targetName);
-    if (!p && players.length > 0) {
-        let best = Number.POSITIVE_INFINITY;
-        for (const pl of players) {
-            const d = pl.dimension.id === s.dim ? distH(pl.location, s.loc) : 1e6;
-            if (d < best) {
-                best = d;
-                p = pl;
-            }
+    // the closest one: a real player (playing, not creative/spectator), a Player bot or a Speedrunner
+    const cands = world.getAllPlayers().filter((pl) => huntable(pl) && playerAlive(pl));
+    for (const rt of runtimes.values())
+        if ((rt.s.kind === "runner" || rt.s.kind === "player") && alive(rt.e))
+            cands.push(rt.e);
+    let p;
+    let best = Number.POSITIVE_INFINITY;
+    for (const c of cands) {
+        let d;
+        try {
+            d = c.dimension.id === s.dim ? distH(c.location, s.loc) : 1e6 + distH(c.location, s.loc);
         }
-        // the original target left the game: this one is the new target for good
-        if (p && !all.some((pl) => pl.id === s.targetId || pl.name === s.targetName)) {
-            s.targetId = p.id;
-            s.targetName = p.name;
-            markDirty();
+        catch {
+            continue;
+        }
+        // (a little stickiness so it doesn't flip between two at the same distance)
+        if (c.id === currentTarget.get(s.id))
+            d -= 6;
+        if (d < best) {
+            best = d;
+            p = c;
         }
     }
-    // nobody is actually playing (everyone in creative/spectator, or no players at all): hunt a Speedrunner
-    if (!p)
-        p = runnerPrey(s);
     if (p)
         currentTarget.set(s.id, p.id);
     else
@@ -327,7 +341,15 @@ function safeBlockFor(dimId) {
 }
 /** A spot with solid ground and 2 blocks of air at x,z — searched near height cy. */
 function scanColumn(dim, x, z, cy) {
-    for (let y = cy + 10; y >= cy - 20; y--) {
+    // closest to the spot first (inside a house: its floor, not its roof)
+    const ys = [];
+    for (let k = 0; k <= 20; k++) {
+        if (k <= 10)
+            ys.push(cy + k);
+        if (k > 0)
+            ys.push(cy - k);
+    }
+    for (const y of ys) {
         const feetId = blockIdAt(dim, { x, y, z });
         if (feetId === "")
             return undefined; // not loaded
@@ -658,7 +680,7 @@ function kitMenuTick(s, t) {
 }
 // ---------------------------------------------------------------- main loop
 function tickSession(s, t) {
-    if (s.kind === "runner") {
+    if (s.kind === "runner" || s.kind === "player") {
         tickRunnerSession(s, t);
         return;
     }
@@ -759,6 +781,8 @@ export function tickAll() {
     }
     if (t % 10 === 0)
         syncTargetTags();
+    teamTick(t);
+    replayTick();
     if (t % CFG.HUD_EVERY === 0)
         runnerHud();
     save();
@@ -820,6 +844,10 @@ export function reconcile(e) {
 function adoptNew(e) {
     if (isRunnerEntity(e)) {
         adoptRunner(e);
+        return;
+    }
+    if (e.typeId === PLAYER_ID) {
+        adoptPlayer(e);
         return;
     }
     let target;
@@ -888,7 +916,7 @@ function dropEverything(dim, loc, s) {
             left -= k;
             try {
                 const it = dim.spawnItem(new ItemStack(id, k), at);
-                if (s.kind !== "runner")
+                if (s.kind === "hunter" || !s.kind)
                     it.addTag(DEATH_TAG);
             }
             catch {
@@ -924,7 +952,15 @@ export function onHunterDied(dead) {
         return;
     }
     dropEverything(dim, loc, s);
-    if (s.kind === "runner") {
+    if (s.kind === "runner" || s.kind === "player") {
+        // Speedrunners get one life; Players get 3
+        if (s.kind === "player")
+            s.lives = (s.lives ?? 3) - 1;
+        if (s.kind === "runner" || s.lives <= 0) {
+            retire(s, s.kind === "runner" ? `§c${s.name} died — Speedrunners don't respawn.` : `§c${s.name} is out of lives.`);
+            return;
+        }
+        broadcast(`§7${s.name} has §f${s.lives}§7 ${s.lives === 1 ? "life" : "lives"} left`);
         onRunnerDied(s, loc, dim);
         return;
     }
@@ -961,6 +997,7 @@ export function startHunt(p, kit) {
     save(true);
 }
 export function stopAll() {
+    stopReplays();
     for (const s of sessions.values()) {
         const e = s.entityId ? world.getEntity(s.entityId) : undefined;
         if (alive(e))
@@ -969,7 +1006,7 @@ export function stopAll() {
         dropPreload(s);
     }
     for (const dimId of ["minecraft:overworld", "minecraft:nether", "minecraft:the_end"]) {
-        for (const type of [ENTITY_ID, RUNNER_ID]) {
+        for (const type of [ENTITY_ID, RUNNER_ID, PLAYER_ID]) {
             try {
                 for (const e of world.getDimension(dimId).getEntities({ type }))
                     removeEntity(e);
@@ -1017,6 +1054,12 @@ export function skipToTier(tier) {
 export function statusLines() {
     const out = [];
     for (const s of sessions.values()) {
+        if (s.kind === "player") {
+            const rt = runtimes.get(s.id);
+            const state = s.respawnAt !== undefined ? "respawning" : s.pending ? "on its way" : rt ? rt.runner?.task || rt.mode : "not loaded";
+            out.push(`§a${s.name}§7 [player] ${state} | hp ${Math.round(s.hp)} | deaths ${s.deaths}${s.home?.built ? " | has a house" : ""}${s.clan !== undefined ? " | clan " + clanName(s.clan) : ""} | lives ${s.lives ?? 3}`);
+            continue;
+        }
         if (s.kind === "runner") {
             const rt = runtimes.get(s.id);
             const R = s.run;
@@ -1046,7 +1089,7 @@ export function playSoundAt(e, id) {
 }
 export function reconcileAll() {
     for (const dimId of ["minecraft:overworld", "minecraft:nether", "minecraft:the_end"]) {
-        for (const type of [ENTITY_ID, RUNNER_ID]) {
+        for (const type of [ENTITY_ID, RUNNER_ID, PLAYER_ID]) {
             try {
                 for (const e of world.getDimension(dimId).getEntities({ type }))
                     reconcile(e);
@@ -1154,6 +1197,159 @@ function adoptRunner(e) {
     giveBook(nearestPlayer(e.dimension.id, e.location));
     markDirty();
     save(true);
+}
+/** Spawned from its egg: a new survival Player (no countdown: it just starts living). */
+function adoptPlayer(e) {
+    const s = newPlayerSession(newId(), e.dimension.id, e.location);
+    s.entityId = e.id;
+    sessions.set(s.id, s);
+    try {
+        e.setDynamicProperty(DP_SESSION, s.id);
+        e.nameTag = s.name;
+    }
+    catch {
+        /* ignore */
+    }
+    applySkin(e, s);
+    runtimes.set(s.id, createRT(s, e));
+    broadcast(`§e${s.name} joined the game`);
+    markDirty();
+    save(true);
+}
+/** /scriptevent hunter:player (or the book) — a survival Player appears in front of you. */
+export function startPlayer(p) {
+    const s = newPlayerSession(newId(), p.dimension.id, p.location);
+    let spot = p.location;
+    try {
+        const v = p.getViewDirection();
+        spot = { x: p.location.x + v.x * 5, y: p.location.y, z: p.location.z + v.z * 5 };
+    }
+    catch {
+        /* ignore */
+    }
+    s.run.spawn = { ...s.run.spawn, x: spot.x, z: spot.z };
+    s.pending = { dist: 0, since: now(), reason: "start", tries: 0, dim: p.dimension.id, at: spot };
+    sessions.set(s.id, s);
+    markDirty();
+    save(true);
+}
+/** Every real player in the world gets a starter kit from a Player bot (once each). */
+function welcomeAll(bot) {
+    for (const p of world.getAllPlayers())
+        welcomePlayer(p, bot);
+}
+const KITTED_DP = "hunter:kitted";
+const kitCooldown = new Map();
+/**
+ * A real player asked the Player bots for something: "diamond" (4-5 of them go mining and bring
+ * some back) or "armor" (they make sure this player gets iron armor and tools).
+ */
+export function requestFromPlayers(p, what) {
+    const bots = [...sessions.values()].filter((x) => x.kind === "player" && x.life)
+        .map((x) => ({ x, d: x.dim === p.dimension.id ? dist(x.loc, p.location) : 1e7 }))
+        .sort((a, b) => a.d - b.d).slice(0, what === "diamond" ? 5 : 2);
+    if (bots.length === 0) {
+        try {
+            p.sendMessage("§7No Player bots around (spawn one with the book or /scriptevent hunter:player).");
+        }
+        catch {
+            /* ignore */
+        }
+        return;
+    }
+    for (const { x } of bots) {
+        x.life.request = { pid: p.id, name: p.name, what, count: what === "diamond" ? 2 : 0, since: now() };
+        broadcast(`<${x.name}> ${what === "diamond" ? `on it ${p.name}, going to mine you some diamonds` : `I'll make you some iron gear ${p.name}`}`);
+    }
+}
+/** A real player joined: a Player bot hands them a basic kit (iron, stone tools, a shield, blocks, food). */
+export function welcomePlayer(p, bot, asked = false) {
+    if (!asked)
+        return false; // (only when they ask for it in chat)
+    let kitted = [];
+    try {
+        const raw = world.getDynamicProperty(KITTED_DP);
+        kitted = typeof raw === "string" ? JSON.parse(raw) : [];
+    }
+    catch {
+        kitted = [];
+    }
+    if (kitted.includes(p.id) && now() - (kitCooldown.get(p.id) ?? -99999) < 12000) {
+        try {
+            p.sendMessage("§7You got a kit a little while ago — ask again in a few minutes.");
+        }
+        catch {
+            /* ignore */
+        }
+        return false;
+    }
+    kitCooldown.set(p.id, now());
+    // the closest Player bot does it
+    if (!bot) {
+        let bd = Number.POSITIVE_INFINITY;
+        for (const s of sessions.values()) {
+            if (s.kind !== "player")
+                continue;
+            const d = s.dim === p.dimension.id ? dist(s.loc, p.location) : 1e7;
+            if (d < bd) {
+                bd = d;
+                bot = s;
+            }
+        }
+    }
+    if (!bot) {
+        try {
+            p.sendMessage("§7No Player bots around to give you a kit (spawn one with the book or /scriptevent hunter:player).");
+        }
+        catch {
+            /* ignore */
+        }
+        return false;
+    }
+    /** @type {[string, number][]} */
+    const kit = [
+        ["minecraft:iron_ingot", 6], ["minecraft:stone_sword", 1], ["minecraft:stone_pickaxe", 1], ["minecraft:stone_axe", 1],
+        ["minecraft:wooden_shovel", 1], ["minecraft:shield", 1], ["minecraft:cobblestone", 32], ["minecraft:oak_planks", 16],
+        ["minecraft:bread", 8], ["minecraft:torch", 8],
+    ];
+    const brt = runtimes.get(bot.id);
+    let tossed = false;
+    try {
+        // right there: it tosses the stuff over; otherwise it arrives in the inventory
+        if (brt && alive(brt.e) && brt.e.dimension.id === p.dimension.id && dist(brt.e.location, p.location) < 24) {
+            face(brt.e, p.getHeadLocation());
+            for (const [id, n] of kit) {
+                const it = p.dimension.spawnItem(new ItemStack(id, n), { x: p.location.x, y: p.location.y + 0.5, z: p.location.z });
+                try {
+                    it.addTag(THROWN_TAG); // (theirs now: the bots leave it alone)
+                }
+                catch {
+                    /* ignore */
+                }
+            }
+            tossed = true;
+        }
+        else {
+            const c = p.getComponent("minecraft:inventory")?.container;
+            for (const [id, n] of kit) {
+                const left = c?.addItem(new ItemStack(id, n));
+                if (left)
+                    p.dimension.spawnItem(left, p.location);
+            }
+        }
+    }
+    catch {
+        return false;
+    }
+    kitted.push(p.id);
+    try {
+        world.setDynamicProperty(KITTED_DP, JSON.stringify(kitted.slice(-200)));
+    }
+    catch {
+        /* ignore */
+    }
+    broadcast(`<${bot.name}> welcome ${p.name}! ${tossed ? "here, take this" : "left you a starter kit"}: iron, stone tools, a shield, blocks and food`);
+    return true;
 }
 /** /scriptevent hunter:runner — a Speedrunner appears a few blocks in front of you. */
 export function startRunner(p) {
@@ -1304,7 +1500,7 @@ function runnerPending(s, t) {
     const spot = arrive(s, dim, at, P.reason);
     let e;
     try {
-        e = dim.spawnEntity(RUNNER_ID, spot);
+        e = dim.spawnEntity(s.kind === "player" ? PLAYER_ID : RUNNER_ID, spot);
     }
     catch {
         return;
@@ -1339,7 +1535,8 @@ function runnerPending(s, t) {
     dropPreload(s);
     ensureArea(s, dim, spot);
     if (reason === "start") {
-        beginCountdown(s);
+        if (s.kind !== "player")
+            beginCountdown(s);
         broadcast(`§e${s.name} joined the game`);
     }
     markDirty();
@@ -1351,6 +1548,8 @@ function runnerTransfer(rt, reason) {
     const R = s.run;
     if (!R)
         return;
+    // (its partner, right behind it, goes through too)
+    takeMateAlong(rt, reason, runnerTransfer);
     const loc = rt.e.location;
     let dimId = "minecraft:overworld";
     let at = R.spawn;
@@ -1405,11 +1604,67 @@ export function engageRunner(rt, p) {
         return;
     rt.runner.engage = { id: p.id, since: now(), hit: true };
 }
+const ARMOR_MAT = { leather: 1, chainmail: 2, golden: 2, iron: 3, diamond: 4, netherite: 5 };
+/** Armor tier of each piece someone is wearing (0 = nothing). Players: what they wear; our mobs: their gear. */
+function armorOf(ent) {
+    try {
+        if (ent.typeId !== "minecraft:player") {
+            const ort = rtForEntityId(ent.id);
+            const g = ort?.s.gear;
+            return g ? [g.helmet, g.chest, g.legs, g.feet] : [0, 0, 0, 0];
+        }
+        const eq = ent.getComponent("minecraft:equippable");
+        return [EquipmentSlot.Head, EquipmentSlot.Chest, EquipmentSlot.Legs, EquipmentSlot.Feet].map((slot) => {
+            const id = eq?.getEquipment(slot)?.typeId ?? "";
+            const m = /minecraft:(\w+?)_(helmet|chestplate|leggings|boots)/.exec(id);
+            return m ? ARMOR_MAT[m[1]] ?? 0 : 0;
+        });
+    }
+    catch {
+        return [0, 0, 0, 0];
+    }
+}
+/**
+ * Sizing somebody up: a full set of netherite beats anything short of full diamond, so it stays away
+ * from them (unless it has diamond itself). Iron and below: it fights them all the same.
+ */
+function outclassed(rt, foe) {
+    const theirs = armorOf(foe);
+    if (!theirs.every((t) => t >= 5))
+        return false;
+    const g = rt.s.gear;
+    return Math.min(g.helmet, g.chest, g.legs, g.feet) < 4;
+}
+/** Keep away from someone it can't beat (running off like a player would). */
+function avoid(rt, foe, t) {
+    const RR = rt.runner;
+    if (!rt.retreat || t >= rt.retreat.until - 10)
+        rt.retreat = { from: { ...foe.location }, until: t + 60, dist: 20 };
+    if (RR && RR.avoiding !== foe.id) {
+        RR.avoiding = foe.id;
+        let who = "";
+        try {
+            who = foe.typeId === "minecraft:player" ? foe.name : foe.nameTag;
+        }
+        catch {
+            who = "";
+        }
+        broadcast(`<${rt.s.name}> ${who ? who + " is " : ""}in full netherite... nope`);
+        dlog(`${rt.s.name} won't fight ${who || "them"}: full netherite`);
+    }
+    RR && (RR.engage = undefined);
+}
 function runnerFoe(rt, t) {
     const RR = rt.runner;
     if (!RR)
         return undefined;
     const e = rt.e;
+    const pick = (f) => {
+        if (!outclassed(rt, f))
+            return f;
+        avoid(rt, f, t);
+        return undefined;
+    };
     if (RR.engage) {
         // (a player, or a Hunter that came for it)
         const p = world.getEntity(RR.engage.id);
@@ -1430,16 +1685,19 @@ function runnerFoe(rt, t) {
             else
                 RR.engage.farSince = undefined;
             if (RR.engage)
-                return p;
+                return pick(p);
         }
     }
     for (const pl of world.getAllPlayers()) {
+        // (a survival Player isn't looking for a fight: only if someone hits it)
+        if (rt.s.kind === "player")
+            break;
         if (pl.dimension.id !== e.dimension.id || !huntable(pl) || !playerAlive(pl))
             continue;
         if (dist(e.location, pl.location) <= CFG.ENGAGE_DIST) {
             RR.engage = { id: pl.id, since: t };
             dlog(`${rt.s.name} is fighting ${pl.name}`);
-            return pl;
+            return pick(pl);
         }
     }
     // a Hunter that's after it and got close: fight it off
@@ -1450,7 +1708,7 @@ function runnerFoe(rt, t) {
             if (hr.e.dimension.id === e.dimension.id && dist(e.location, hr.e.location) <= CFG.ENGAGE_DIST + 2) {
                 RR.engage = { id: hr.e.id, since: t };
                 dlog(`${rt.s.name} is fighting off ${hr.s.name}`);
-                return hr.e;
+                return pick(hr.e);
             }
         }
         catch {
@@ -1544,11 +1802,35 @@ function naturalRegen(rt, t) {
         /* ignore */
     }
 }
+/** Iron, diamond or netherite tools or armor among what it just dropped? */
+export function worthRecovering(s) {
+    const g = s.gear;
+    return [g.sword, g.pickaxe, g.axe, g.shovel, g.helmet, g.chest, g.legs, g.feet].some((t) => t >= 3);
+}
+/** Gone for good (no more respawns). */
+function retire(s, msg) {
+    runtimes.delete(s.id);
+    runnerTargets.delete(s.id);
+    parkedRunner.delete(s.id);
+    currentTarget.delete(s.id);
+    sessions.delete(s.id);
+    s.retired = true;
+    broadcast(msg);
+    markDirty();
+    save(true);
+}
 function onRunnerDied(s, loc, dim) {
     const R = s.run;
     if (!R)
         return;
-    R.deathLoc = { x: loc.x, y: loc.y, z: loc.z, dim: dim.id, at: now() };
+    // only worth running back for if it lost real gear (iron, diamond or netherite): wood, stone and
+    // gold stuff it can just make again
+    if (worthRecovering(s))
+        R.deathLoc = { x: loc.x, y: loc.y, z: loc.z, dim: dim.id, at: now() };
+    else
+        R.deathLoc = undefined;
+    if (s.kind === "player")
+        onPlayerDied(s);
     resetForRespawn(s);
     runtimes.delete(s.id);
     runnerTargets.delete(s.id);
@@ -1607,7 +1889,7 @@ function offTick(s, t) {
 }
 /** The run timer on screen for anyone watching in creative / spectator. */
 function runnerHud() {
-    const runners = [...runtimes.values()].filter((rt) => rt.s.kind === "runner");
+    const runners = [...runtimes.values()].filter((rt) => rt.s.kind === "runner" || rt.s.kind === "player");
     const offRunners = [...sessions.values()].filter((x) => !!x.run?.off);
     if (runners.length === 0 && offRunners.length === 0)
         return;
@@ -1653,7 +1935,9 @@ function runnerHud() {
         const R = best.s.run;
         const task = best.runner?.engage ? "§cfighting!" : best.runner?.task || best.planLabel || best.mode;
         try {
-            p.onScreenDisplay.setActionBar(`§b⏱ ${formatTime(R.elapsed)} §f${best.s.name} §7— ${task} §8| ${Math.round(best.s.hp)}♥`);
+            p.onScreenDisplay.setActionBar(best.s.kind === "player"
+                ? `§a${best.s.name} §7— ${task} §8| ${Math.round(best.s.hp)}♥`
+                : `§b⏱ ${formatTime(R.elapsed)} §f${best.s.name} §7— ${task} §8| ${Math.round(best.s.hp)}♥`);
         }
         catch {
             /* ignore */

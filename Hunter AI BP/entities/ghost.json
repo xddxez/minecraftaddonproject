@@ -1,0 +1,132 @@
+{
+  "format_version": "1.21.50",
+  "minecraft:entity": {
+    "description": {
+      "identifier": "hunter:ghost",
+      "is_spawnable": false,
+      "is_summonable": true,
+      "properties": {
+        "hunter:crouch": {
+          "type": "bool",
+          "default": false,
+          "client_sync": true
+        }
+      }
+    },
+    "component_groups": {
+      "hunter:skin_steve": {
+        "minecraft:variant": {
+          "value": 0
+        }
+      },
+      "hunter:skin_alex": {
+        "minecraft:variant": {
+          "value": 1
+        }
+      }
+    },
+    "components": {
+      "minecraft:type_family": {
+        "family": [
+          "replay_ghost",
+          "inanimate"
+        ]
+      },
+      "minecraft:collision_box": {
+        "width": 0.6,
+        "height": 1.8
+      },
+      "minecraft:health": {
+        "value": 1000,
+        "max": 1000
+      },
+      "minecraft:damage_sensor": {
+        "triggers": {
+          "cause": "all",
+          "deals_damage": "no"
+        }
+      },
+      "minecraft:physics": {
+        "has_gravity": false,
+        "has_collision": false
+      },
+      "minecraft:pushable": {
+        "is_pushable": false,
+        "is_pushable_by_piston": false
+      },
+      "minecraft:knockback_resistance": {
+        "value": 1
+      },
+      "minecraft:nameable": {
+        "always_show": true,
+        "allow_name_tag_renaming": false
+      },
+      "minecraft:fire_immune": {},
+      "minecraft:breathable": {
+        "total_supply": 15,
+        "suffocate_time": 0,
+        "breathes_water": true,
+        "breathes_air": true
+      },
+      "minecraft:persistent": {},
+      "minecraft:equipment": {
+        "table": "loot_tables/entities/hunter_equipment.json",
+        "slot_drop_chance": [
+          {
+            "slot": "slot.weapon.mainhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.weapon.offhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.head",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.chest",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.legs",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.feet",
+            "drop_chance": 0.0
+          }
+        ]
+      },
+      "minecraft:movement": {
+        "value": 0
+      }
+    },
+    "events": {
+      "hunter:skin_steve": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        }
+      },
+      "hunter:skin_alex": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
+        }
+      }
+    }
+  }
+}

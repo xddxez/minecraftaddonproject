@@ -1,3 +1,7 @@
+import { lifeTask } from "./life.js";
+import { saveWinningRun } from "./replay.js";
+import { mateOf, supportTask } from "./team.js";
+import { bedTask, onSheepKilled } from "./beds.js";
 import { world } from "@minecraft/server";
 import { holdStill, inWater, seqTick, setAI, setBlocking } from "./actions.js";
 import { grant } from "./adv.js";
@@ -13,7 +17,7 @@ import { golemScan, needsIron, startGolem } from "./golem.js";
 import { hostileScan } from "./hostiles.js";
 import { buildPortalAt, netherPortalTask, portalIntact, arrivalPortal } from "./portal.js";
 import { runnerPlan } from "./runplan.js";
-import { RUN_GOAL_LABEL, buildingCount, inv, invTake } from "./session.js";
+import { RUN_GOAL_LABEL, buildingCount, inv, invAdd, invTake } from "./session.js";
 import { startHide } from "./survive.js";
 import { travelTo } from "./travel.js";
 import { alive, dist, dlog, now, peaceful, sound } from "./util.js";
@@ -58,6 +62,11 @@ export function winGoalFor(s, goal) {
         /* ignore */
     }
     dlog(`${s.name} won: ${goal}`);
+    saveWinningRun(s, RUN_GOAL_LABEL[goal]);
+    // a team wins together
+    const mate = mateOf(s);
+    if (mate?.run && mate.run.goal === goal && !(mate.run.won ?? []).includes(goal))
+        winGoalFor(mate, goal);
 }
 /** The dragon is dead (by its hand). */
 export function dragonKilled(s) {
@@ -88,6 +97,16 @@ export function onRunnerKill(rt, dead, loc) {
     if (hostile.includes(type))
         grant(s, "monster_hunter");
     switch (type) {
+        case "minecraft:sheep":
+            onSheepKilled(rt);
+            if (s.kind === "player")
+                invAdd(s, "minecraft:white_wool", 1);
+            break;
+        case "minecraft:skeleton":
+        case "minecraft:stray":
+            if (s.kind === "player")
+                invAdd(s, "minecraft:bone", 1 + Math.floor(Math.random() * 2)); // (for taming a wolf)
+            break;
         case "minecraft:blaze":
             if (Math.random() < 0.6) {
                 s.inv[ROD] = (s.inv[ROD] ?? 0) + 1;
@@ -372,6 +391,14 @@ export function runTask(rt, foe) {
         seqTick(rt); // finishing a craft / smelt
         return;
     }
+    // the survival Player: just lives
+    if (R.goal === "survive") {
+        lifeTask(rt, foe, recoverTask);
+        return;
+    }
+    // teammate: sticks with its leader and backs it up (it fights the dragon alongside it, though)
+    if (dim.id !== "minecraft:the_end" && supportTask(rt))
+        return;
     if (dim.id === "minecraft:the_end") {
         if (endTask(rt, () => undefined))
             transfer(rt, "exit");
@@ -441,6 +468,9 @@ export function runTask(rt, foe) {
                 return;
             }
             if (craftEyes(rt))
+                return;
+            // beds for the dragon (a village's, or wool from sheep)
+            if (bedTask(rt))
                 return;
             if (strongholdTask(rt))
                 transfer(rt, "to_end");

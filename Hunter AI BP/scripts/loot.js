@@ -1,11 +1,12 @@
+import { isProtected } from "./doors.js";
 import { ItemStack } from "@minecraft/server";
-import { holdStill } from "./actions.js";
+import { breakBlock, holdStill, swing } from "./actions.js";
 import { CHEST_BLOCKS, knownBlockTypes } from "./blocks.js";
-import { goalMine } from "./pathfind.js";
-import { itemValue } from "./pickup.js";
+import { goalMine, goalNear } from "./pathfind.js";
+import { itemValue, takeItem } from "./pickup.js";
 import { ScanJob } from "./scan.js";
 import { collect, invAdd } from "./session.js";
-import { absorbGear } from "./items.js";
+import { absorbGear, toolItem } from "./items.js";
 import { isBuildingItem } from "./blocks.js";
 import { CFG } from "./config.js";
 import { blockIdAt, center, ckey, dist, dlog, face, now, sound } from "./util.js";
@@ -38,121 +39,167 @@ function key(rt, p) {
 function rand(a, b) {
     return a + Math.floor(Math.random() * (b - a + 1));
 }
-/** Open the chest: fill it if nobody ever opened it, take the useful stuff. */
-function openChest(rt, p) {
-    const s = rt.s;
-    const R = s.run;
-    const dim = rt.e.dimension;
-    sound(dim, "random.chestopen", center(p), 0.8, 1);
-    let taken = 0;
+/** A structure chest nobody has opened yet: its loot is generated now (the game does it on first open). */
+function fillIfFresh(rt, p) {
+    const R = rt.s.run;
     try {
-        const b = dim.getBlock(p);
+        const b = rt.e.dimension.getBlock(p);
         const c = b?.getComponent("minecraft:inventory")?.container;
-        if (!c)
+        if (!c || c.emptySlotsCount !== c.size)
             return;
-        if (c.emptySlotsCount === c.size) {
-            // first to open it: the structure's loot is generated now
-            const bonus = R?.goal === "diamond" ? 0.15 : 0;
-            let slot = 0;
-            for (const r of LOOT) {
-                if (Math.random() >= r.p + (r.id === "minecraft:diamond" ? bonus : 0))
-                    continue;
-                try {
-                    c.setItem((slot++ * 7) % c.size, new ItemStack(r.id, rand(r.n[0], r.n[1])));
-                }
-                catch {
-                    /* ignore */
-                }
-            }
-            // (and some junk it leaves behind, like any structure chest has — which also marks it as opened)
+        const bonus = R?.goal === "diamond" ? 0.15 : 0;
+        let slot = 0;
+        for (const r of LOOT) {
+            if (Math.random() >= r.p + (r.id === "minecraft:diamond" ? bonus : 0))
+                continue;
             try {
-                c.setItem((slot++ * 7) % c.size, new ItemStack(JUNK[Math.floor(Math.random() * JUNK.length)], rand(1, 4)));
+                c.setItem((slot++ * 7) % c.size, new ItemStack(r.id, rand(r.n[0], r.n[1])));
             }
             catch {
                 /* ignore */
             }
         }
-        for (let i = 0; i < c.size; i++) {
-            const it = c.getItem(i);
-            if (!it)
-                continue;
-            if (itemValue(rt, it.typeId) <= 0 && it.typeId !== "minecraft:diamond")
-                continue;
-            c.setItem(i, undefined);
-            if (isBuildingItem(it.typeId))
-                for (let k = 0; k < it.amount; k++)
-                    collect(s, it.typeId);
-            else if (it.typeId === "minecraft:flint_and_steel")
-                s.gear.fns = true;
-            else
-                invAdd(s, it.typeId, it.amount);
-            taken += it.amount;
+        try {
+            c.setItem((slot++ * 7) % c.size, new ItemStack(JUNK[Math.floor(Math.random() * JUNK.length)], rand(1, 4)));
+        }
+        catch {
+            /* ignore */
         }
     }
     catch {
         /* ignore */
     }
-    if (taken > 0) {
-        sound(dim, "random.pop", rt.e.location, 0.6, 1.2);
-        dlog(`${s.name} looted a chest (${taken} items)`);
+}
+/** Smash the chest: everything inside spills out, and it grabs the good stuff off the ground. */
+function smashChest(rt, p) {
+    fillIfFresh(rt, p);
+    const dim = rt.e.dimension;
+    breakBlock(rt, p);
+    sound(dim, "dig.wood", center(p), 1, 1);
+    rt.lootGrab = { at: center(p), until: now() + 120 };
+    dlog(`${rt.s.name} smashed a chest open`);
+}
+/** Right after smashing a chest: pick up the good things lying around it (junk stays on the floor). */
+function grabTick(rt) {
+    const G = rt.lootGrab;
+    if (!G)
+        return false;
+    const t = now();
+    if (t > G.until) {
+        rt.lootGrab = undefined;
+        absorbGear(rt.s); // looted swords / armor go on right away (and count as owned)
+        checkOwned(rt.s);
+        return false;
     }
-    absorbGear(s); // looted swords / armor go on right away (and count as owned)
-    checkOwned(s);
-    sound(dim, "random.chestclosed", center(p), 0.8, 1);
+    let items = [];
+    try {
+        items = rt.e.dimension.getEntities({ type: "minecraft:item", location: G.at, maxDistance: 5 });
+    }
+    catch {
+        items = [];
+    }
+    let target;
+    let bd = 99;
+    for (const it of items) {
+        let id = "";
+        try {
+            id = it.getComponent("minecraft:item")?.itemStack.typeId ?? "";
+        }
+        catch {
+            continue;
+        }
+        if (itemValue(rt, id) <= 0 && id !== "minecraft:diamond")
+            continue;
+        const d = dist(rt.e.location, it.location);
+        if (d <= 1.7) {
+            takeItem(rt, it);
+            continue;
+        }
+        if (d < bd) {
+            bd = d;
+            target = it;
+        }
+    }
+    if (!target) {
+        if (t - (G.until - 120) > 20)
+            G.until = Math.min(G.until, t + 5); // nothing (else) worth taking
+        holdStill(rt);
+        return true;
+    }
+    rt.mover.go(rt, goalNear(target.location, 0.8, -1, 1), `grab:${target.id}`, { speed: CFG.WALK_SPEED });
+    rt.mover.tick(rt);
+    return true;
 }
 /**
- * Chests close by: go loot them. Returns true while it's busy with one.
+ * Chests close by: go and smash them open. Returns true while it's busy with one. (Chests players
+ * placed or opened are theirs: left alone.) Works for all of them: Speedrunner, Hunter and Player.
  */
 export function lootTask(rt, radius = 24) {
     const RR = rt.runner;
-    const R = rt.s.run;
-    if (!RR || !R)
-        return false;
+    const s = rt.s;
+    const looted = s.run?.looted ?? (s.looted = s.looted ?? []);
+    if (looted.length > 60)
+        looted.splice(0, looted.length - 60);
     const t = now();
     const dim = rt.e.dimension;
-    if (RR.loot) {
-        const L = RR.loot;
+    if (grabTick(rt)) {
+        if (RR)
+            RR.task = "grabbing the loot";
+        return true;
+    }
+    if (rt.loot) {
+        const L = rt.loot;
         const id = blockIdAt(dim, L.pos);
         if (!CHEST_BLOCKS.includes(id) || t - L.since > 500) {
-            R.looted.push(key(rt, L.pos));
-            RR.loot = undefined;
+            looted.push(key(rt, L.pos));
+            rt.loot = undefined;
             return false;
         }
-        RR.task = "looting a chest";
+        if (RR)
+            RR.task = "looting a chest";
         if (dist(rt.e.getHeadLocation(), center(L.pos)) <= 4) {
             holdStill(rt);
             face(rt.e, center(L.pos));
-            if (t - L.since < 4)
+            rt.hand = rt.s.gear.axe ? toolItem("axe", rt.s.gear.axe) : rt.hand;
+            L.hits = (L.hits ?? 0) + 1;
+            if (L.hits % 5 === 1)
+                swing(rt);
+            if (L.hits < 16)
                 return true;
-            openChest(rt, L.pos);
-            R.looted.push(key(rt, L.pos));
-            RR.loot = undefined;
+            looted.push(key(rt, L.pos));
+            rt.loot = undefined;
+            smashChest(rt, L.pos);
             return true;
         }
         rt.mover.go(rt, goalMine(L.pos), `chest:${ckey(L.pos)}`, { speed: CFG.RUN_SPEED });
         if (rt.mover.tick(rt) === "failed") {
-            R.looted.push(key(rt, L.pos));
-            RR.loot = undefined;
+            looted.push(key(rt, L.pos));
+            rt.loot = undefined;
         }
         else
             L.since = Math.min(L.since, t);
         return true;
     }
-    if (!RR.lootScan) {
-        if (t - RR.lastLootScan < 200)
+    if (!rt.lootScan) {
+        if (t - (rt.lastLootScan ?? -9999) < 200)
             return false;
-        RR.lastLootScan = t;
+        rt.lastLootScan = t;
         chestTypes = chestTypes ?? knownBlockTypes(CHEST_BLOCKS);
         const pos = rt.e.location;
         const y = Math.floor(pos.y);
-        const done = new Set(R.looted);
-        RR.lootScan = new ScanJob(dim, pos, chestTypes, radius, Math.max(dim.heightRange.min, y - 16), Math.min(dim.heightRange.max, y + 12), (q) => !done.has(`${dim.id}|${ckey(q)}`) && !isPlayerChest(dim.id, q));
+        const done = new Set(looted);
+        rt.lootScan = new ScanJob(dim, pos, chestTypes, radius, Math.max(dim.heightRange.min, y - 16), Math.min(dim.heightRange.max, y + 12), (q) => !done.has(`${dim.id}|${ckey(q)}`) && !isPlayerChest(dim.id, q) && !ownChest(rt, q) && !isProtected(dim.id, q.x, q.y, q.z));
     }
-    if (!RR.lootScan.step(2))
+    if (!rt.lootScan.step(2))
         return false;
-    const hit = RR.lootScan.results[0];
-    RR.lootScan = undefined;
+    const hit = rt.lootScan.results[0];
+    rt.lootScan = undefined;
     if (hit)
-        RR.loot = { pos: hit, since: t };
+        rt.loot = { pos: hit, since: t };
     return false;
+}
+/** Its own storage chest (the Player's house): never smashed. */
+function ownChest(rt, q) {
+    const H = rt.s.home;
+    return !!H?.chest && H.chest.x === q.x && H.chest.y === q.y && H.chest.z === q.z;
 }
