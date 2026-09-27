@@ -101,7 +101,7 @@ export function crystalTick(rt, target) {
             return false;
         }
         face(rt.e, ce.location);
-        if (t - C.at < 3)
+        if (t - C.at < CFG.CRYSTAL_HIT_DELAY)
             return true;
         // hit it
         swing(rt);
@@ -126,7 +126,7 @@ export function crystalTick(rt, target) {
             catch {
                 /* ignore */
             }
-        }, 2);
+        }, 1);
         rt.crystal = undefined;
         rt.crystalAt = t;
         return true;

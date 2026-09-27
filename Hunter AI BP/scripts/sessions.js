@@ -255,17 +255,45 @@ function targetOf(s) {
             markDirty();
         }
     }
+    // nobody is actually playing (everyone in creative/spectator, or no players at all): hunt a Speedrunner
+    if (!p)
+        p = runnerPrey(s);
     if (p)
         currentTarget.set(s.id, p.id);
     else
         currentTarget.delete(s.id);
     return p;
 }
-/** Tag exactly the players some mob is after (the built-in melee AI only attacks tagged players). */
+/** The closest Speedrunner (same dimension first) for a Hunter with no players to hunt. */
+function runnerPrey(s) {
+    let best;
+    let bd = Number.POSITIVE_INFINITY;
+    for (const rt of runtimes.values()) {
+        if (rt.s.kind !== "runner" || !alive(rt.e))
+            continue;
+        let d;
+        try {
+            d = rt.e.dimension.id === s.dim ? distH(rt.e.location, s.loc) : 1e6;
+        }
+        catch {
+            continue;
+        }
+        if (d < bd) {
+            bd = d;
+            best = rt.e;
+        }
+    }
+    return best;
+}
+/** Tag exactly the players (and bots) some mob is after (the built-in melee AI only attacks tagged ones). */
 function syncTargetTags() {
     const want = new Set(currentTarget.values());
     const wantR = new Set(runnerTargets.values());
-    for (const pl of world.getAllPlayers()) {
+    const tagged = [...world.getAllPlayers()];
+    for (const rt of runtimes.values())
+        if (alive(rt.e))
+            tagged.push(rt.e);
+    for (const pl of tagged) {
         try {
             for (const [tag, set] of [[TARGET_TAG, want], [RUNNER_TAG, wantR]]) {
                 const has = pl.hasTag(tag);
@@ -431,6 +459,7 @@ function spawnFor(s, p, distance, reason) {
     catch {
         /* ignore */
     }
+    applySkin(e, s);
     s.entityId = e.id;
     s.dim = dim.id;
     s.loc = { x: spot.x, y: spot.y, z: spot.z };
@@ -817,6 +846,7 @@ function adoptNew(e) {
     catch {
         /* ignore */
     }
+    applySkin(e, s);
     runtimes.set(s.id, createRT(s, e));
     markDirty();
     save(true);
@@ -1371,6 +1401,8 @@ setTransferHook(runnerTransfer);
 export function engageRunner(rt, p) {
     if (!rt.runner || !huntable(p))
         return;
+    if (rt.runner.engage?.id === p.id && rt.runner.engage.hit)
+        return;
     rt.runner.engage = { id: p.id, since: now(), hit: true };
 }
 function runnerFoe(rt, t) {
@@ -1379,8 +1411,9 @@ function runnerFoe(rt, t) {
         return undefined;
     const e = rt.e;
     if (RR.engage) {
-        const p = world.getAllPlayers().find((x) => x.id === RR.engage.id);
-        if (!p || !huntable(p) || !playerAlive(p) || p.dimension.id !== e.dimension.id) {
+        // (a player, or a Hunter that came for it)
+        const p = world.getEntity(RR.engage.id);
+        if (!alive(p) || !huntable(p) || !playerAlive(p) || p.dimension.id !== e.dimension.id) {
             RR.engage = undefined;
         }
         else {
@@ -1407,6 +1440,21 @@ function runnerFoe(rt, t) {
             RR.engage = { id: pl.id, since: t };
             dlog(`${rt.s.name} is fighting ${pl.name}`);
             return pl;
+        }
+    }
+    // a Hunter that's after it and got close: fight it off
+    for (const hr of runtimes.values()) {
+        if (hr.s.kind === "runner" || currentTarget.get(hr.s.id) !== e.id || !alive(hr.e))
+            continue;
+        try {
+            if (hr.e.dimension.id === e.dimension.id && dist(e.location, hr.e.location) <= CFG.ENGAGE_DIST + 2) {
+                RR.engage = { id: hr.e.id, since: t };
+                dlog(`${rt.s.name} is fighting off ${hr.s.name}`);
+                return hr.e;
+            }
+        }
+        catch {
+            /* ignore */
         }
     }
     return undefined;

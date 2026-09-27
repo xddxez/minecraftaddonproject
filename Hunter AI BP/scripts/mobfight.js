@@ -2,29 +2,13 @@ import { holdStill, jump, mineTick, setAI, setBlocking, swing } from "./actions.
 import { HARD, LAVA_SET, SOLID, classify } from "./blocks.js";
 import { CFG } from "./config.js";
 import { crystalTick, crystalsLeft } from "./crystal.js";
-import { grounded, lineOfSight, pillarOnce, scriptedHit } from "./fight.js";
+import { bodyCenter, grounded, lineOfSight, pillarOnce, scriptedHit } from "./fight.js";
 import { weaponItem } from "./items.js";
 import { goalNear } from "./pathfind.js";
 import { buildingCount } from "./session.js";
 import { alive, blockIdAt, center, dist, distH, face, now, sound } from "./util.js";
-/** Rough body centre height of the mobs it fights. */
-const CENTER = {
-    "minecraft:blaze": 0.9,
-    "minecraft:enderman": 1.45,
-    "minecraft:piglin": 0.95,
-    "minecraft:wither_skeleton": 1.2,
-    "minecraft:wither": 1.75,
-    "minecraft:warden": 1.45,
-    "minecraft:elder_guardian": 1.0,
-    "minecraft:guardian": 0.45,
-    "minecraft:iron_golem": 1.35,
-    "minecraft:ender_dragon": 2.0,
-    "minecraft:ghast": 2.0,
-    "minecraft:player": 0.9,
-};
 export function centerOf(e) {
-    const l = e.location;
-    return { x: l.x, y: l.y + (CENTER[e.typeId] ?? 0.9), z: l.z };
+    return bodyCenter(e);
 }
 /** Big mobs can be hit from further away. */
 function reachFor(e) {
@@ -156,14 +140,18 @@ export function fightMob(rt, target, opts = {}) {
     if (!alive(target)) {
         if (R)
             R.fight = undefined;
+        rt.mobFight = undefined;
         return "dead";
     }
     const t = now();
-    let F = R?.fight;
+    // (a Hunter has no run state: its fight lives on the runtime)
+    let F = R ? R.fight : rt.mobFight;
     if (!F || F.id !== target.id) {
         F = { id: target.id, since: t, lastHit: t, lastShot: 0, jumpAt: 0, pillar: { jumpT: 0, fromY: 0 }, placed: [] };
         if (R)
             R.fight = F;
+        else
+            rt.mobFight = F;
         rt.mover.reset();
     }
     const e = rt.e;
@@ -182,7 +170,7 @@ export function fightMob(rt, target, opts = {}) {
     const reach = reachFor(target);
     const see = lineOfSight(rt, target);
     // end crystals (on the ground-bound ones)
-    if (!opts.flying && crystalsLeft(rt) > 0 && see && crystalTick(rt, target))
+    if (!opts.flying && opts.crystals !== false && crystalsLeft(rt) > 0 && see && crystalTick(rt, target))
         return "fighting";
     if (d <= reach && see) {
         holdStill(rt);
@@ -248,6 +236,7 @@ export function fightMob(rt, target, opts = {}) {
     if (t - F.lastHit > (opts.lostAfter ?? 900)) {
         if (R)
             R.fight = undefined;
+        rt.mobFight = undefined;
         giveUpOn(rt, target.id);
         return "lost";
     }

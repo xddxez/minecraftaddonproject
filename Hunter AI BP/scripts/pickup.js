@@ -17,6 +17,11 @@ const TOOL_TIER = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netheri
 const ARMOR_RE = /^minecraft:(leather|chainmail|iron|diamond|netherite)_(helmet|chestplate|leggings|boots)$/;
 const ARMOR_TIER = { leather: 1, chainmail: 2, iron: 3, diamond: 4, netherite: 5 };
 const ARMOR_SLOT = { helmet: "helmet", chestplate: "chest", leggings: "legs", boots: "feet" };
+/** Diamond and netherite gear beats anything else lying around (it's worth dropping everything for). */
+export const PREMIUM = 300;
+function gearValue(tier) {
+    return tier >= 4 ? PREMIUM + tier * 10 : 100 + tier * 10;
+}
 /** How much the mob wants this item (0 = leave it). */
 export function itemValue(rt, id) {
     const s = rt.s;
@@ -25,12 +30,12 @@ export function itemValue(rt, id) {
     let m = TOOL_RE.exec(id);
     if (m) {
         const tier = TOOL_TIER[m[1]];
-        return tier > g[m[2]] ? 100 + tier * 10 : 0;
+        return tier > g[m[2]] ? gearValue(tier) : 0;
     }
     m = ARMOR_RE.exec(id);
     if (m) {
         const tier = ARMOR_TIER[m[1]];
-        return tier > g[ARMOR_SLOT[m[2]]] ? 100 + tier * 10 : 0;
+        return tier > g[ARMOR_SLOT[m[2]]] ? gearValue(tier) : 0;
     }
     switch (id) {
         case "minecraft:shield":
@@ -254,6 +259,54 @@ export function pickupScan(rt, allowDetour) {
         rt.pickBlack.clear();
     return best;
 }
+/**
+ * Diamond / netherite tools or armor better than what it has, lying anywhere within
+ * CFG.PREMIUM_SCAN blocks: returns the closest one (the bot drops what it's doing for it).
+ * `foeD` = how far the player it's fighting is (right on top of it: finish that first).
+ */
+export function premiumScan(rt, foeD = Number.POSITIVE_INFINITY) {
+    const t = now();
+    if (foeD <= 3 || t - (rt.lastPremiumScan ?? -99) < 10)
+        return undefined;
+    rt.lastPremiumScan = t;
+    const e = rt.e;
+    let items;
+    try {
+        items = e.dimension.getEntities({ type: "minecraft:item", location: e.location, maxDistance: CFG.PREMIUM_SCAN });
+    }
+    catch {
+        return undefined;
+    }
+    if (items.length === 0 || dangerous(e.dimension, e.location))
+        return undefined;
+    let best;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const it of items) {
+        if (offLimits(rt, it) || rt.pickBlack.has(it.id))
+            continue;
+        let id = "";
+        try {
+            id = it.getComponent("minecraft:item")?.itemStack.typeId ?? "";
+        }
+        catch {
+            continue;
+        }
+        if (itemValue(rt, id) < PREMIUM)
+            continue;
+        const d = dist(e.location, it.location);
+        if (d <= 1.7) {
+            takeItem(rt, it);
+            continue;
+        }
+        if (d < bestD) {
+            bestD = d;
+            best = it;
+        }
+    }
+    if (best)
+        dlog(`${rt.s.name} spotted ${best.getComponent("minecraft:item")?.itemStack.typeId} — going for it`);
+    return best;
+}
 /** Walk over to the item and pick it up. Returns false once there's nothing (left) to do. */
 export function pickupMode(rt) {
     setAI(rt, "scripted");
@@ -273,13 +326,14 @@ export function pickupMode(rt) {
         rt.pick = undefined;
         return false;
     }
-    if (t - P.since > 120) {
+    if (t - P.since > (P.premium ? 400 : 120)) {
         rt.pickBlack.add(P.id); // can't get to it
         rt.pick = undefined;
         return false;
     }
     const l = it.location;
-    rt.mover.go(rt, goalNear(l, 0.9, -2, 1), `pick:${P.id}`, { speed: CFG.RUN_SPEED });
+    // (diamond gear: it digs and bridges its way there if it has to)
+    rt.mover.go(rt, goalNear(l, 0.9, P.premium ? -3 : -2, 1), `pick:${P.id}`, { speed: CFG.RUN_SPEED });
     const st = rt.mover.tick(rt);
     if (st === "failed") {
         rt.pickBlack.add(P.id);

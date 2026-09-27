@@ -24,6 +24,65 @@ export function armorItem(slot, tier) {
 export function bucketItem(g) {
     return g.bucket === 2 ? "minecraft:water_bucket" : g.bucket === 1 ? "minecraft:bucket" : "";
 }
+const GEAR_TOOL_RE = /^minecraft:(wooden|stone|iron|golden|diamond|netherite)_(sword|pickaxe|axe|shovel)$/;
+const GEAR_TOOL_TIER = { wooden: 1, golden: 1, stone: 2, iron: 3, diamond: 4, netherite: 5 };
+const GEAR_ARMOR_RE = /^minecraft:(leather|chainmail|iron|diamond|netherite)_(helmet|chestplate|leggings|boots)$/;
+const GEAR_ARMOR_TIER = { leather: 1, chainmail: 2, iron: 3, diamond: 4, netherite: 5 };
+const GEAR_ARMOR_SLOT = { helmet: "helmet", chestplate: "chest", leggings: "legs", boots: "feet" };
+/**
+ * Look through its bag: any tool, armor, shield, bucket, bow or flint and steel in there (from a chest,
+ * a kill, anywhere) is worn / held right away if it beats what it has, and the item leaves the bag.
+ * So an iron sword it looted counts as its sword: it won't go and craft a stone one.
+ * Returns true if anything changed.
+ */
+export function absorbGear(s) {
+    const g = s.gear;
+    let changed = false;
+    for (const id of Object.keys(s.inv)) {
+        if ((s.inv[id] ?? 0) <= 0)
+            continue;
+        let used = false;
+        let m = GEAR_TOOL_RE.exec(id);
+        if (m) {
+            const tier = GEAR_TOOL_TIER[m[1]];
+            if (tier > g[m[2]])
+                g[m[2]] = tier;
+            used = true;
+        }
+        else if ((m = GEAR_ARMOR_RE.exec(id))) {
+            const slot = GEAR_ARMOR_SLOT[m[2]];
+            const tier = GEAR_ARMOR_TIER[m[1]];
+            if (tier > g[slot])
+                g[slot] = tier;
+            used = true;
+        }
+        else if (id === "minecraft:shield") {
+            g.shield = true;
+            used = true;
+        }
+        else if (id === "minecraft:water_bucket") {
+            g.bucket = 2;
+            used = true;
+        }
+        else if (id === "minecraft:bucket" && g.bucket < 1) {
+            g.bucket = 1;
+            used = true;
+        }
+        else if (id === "minecraft:bow") {
+            g.bow = true;
+            used = true;
+        }
+        else if (id === "minecraft:flint_and_steel") {
+            g.fns = true;
+            used = true;
+        }
+        if (used) {
+            delete s.inv[id];
+            changed = true;
+        }
+    }
+    return changed;
+}
 // Bedrock sword/axe damage minus the 1 damage of a bare fist.
 const SWORD_BONUS = [0, 4, 5, 6, 7, 8];
 const AXE_BONUS = [0, 3, 4, 5, 6, 7];

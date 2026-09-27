@@ -1,7 +1,7 @@
 # Hunter AI add-on
 
 ## Versioning
-Every change that ships a new build bumps the pack version (currently 1.1.0):
+Every change that ships a new build bumps the pack version (currently 1.3.0):
 - small fixes/tweaks → patch (1.1.0 → 1.1.1)
 - new behavior or bigger AI changes → minor (1.1.x → 1.2.0)
 

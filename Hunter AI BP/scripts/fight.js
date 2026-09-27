@@ -7,10 +7,33 @@ import { crystalTick, crystalsLeft } from "./crystal.js";
 import { goalNear } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
 import { blockIdAt, clamp, dist, distH, dlog, face, feetCell, now, sameCell, sound } from "./util.js";
-function bodyCenter(e) {
+/** Rough body centre height of the mobs it fights. */
+const CENTER = {
+    "minecraft:blaze": 0.9,
+    "minecraft:enderman": 1.45,
+    "minecraft:piglin": 0.95,
+    "minecraft:wither_skeleton": 1.2,
+    "minecraft:wither": 1.75,
+    "minecraft:warden": 1.45,
+    "minecraft:elder_guardian": 1.0,
+    "minecraft:guardian": 0.45,
+    "minecraft:iron_golem": 1.35,
+    "minecraft:ender_dragon": 2.0,
+    "minecraft:ghast": 2.0,
+    "minecraft:ravager": 1.1,
+    "minecraft:spider": 0.45,
+    "minecraft:cave_spider": 0.25,
+    "minecraft:silverfish": 0.15,
+    "minecraft:endermite": 0.15,
+    "minecraft:slime": 0.5,
+    "minecraft:magma_cube": 0.5,
+    "minecraft:player": 0.9,
+    "hunter:hunter": 0.9,
+    "hunter:speedrunner": 0.9,
+};
+export function bodyCenter(e) {
     const l = e.location;
-    const h = e.typeId === "minecraft:iron_golem" ? 1.35 : e.typeId === "minecraft:player" ? 0.9 : 0.95;
-    return { x: l.x, y: l.y + h, z: l.z };
+    return { x: l.x, y: l.y + (CENTER[e.typeId] ?? 0.95), z: l.z };
 }
 /** Is there a clear line between the hunter's eyes and the target? */
 export function lineOfSight(rt, target) {
@@ -63,13 +86,7 @@ export function scriptedHit(rt, target, reach, mult = 1) {
     face(rt.e, tc);
     swing(rt);
     const dmg = (CFG.BASE_DAMAGE + weaponBonus(rt.s.gear)) * mult + strengthBonus(rt.e);
-    let ok = false;
-    try {
-        ok = target.applyDamage(dmg, { cause: EntityDamageCause.entityAttack, damagingEntity: rt.e });
-    }
-    catch {
-        ok = false;
-    }
+    const ok = dealDamage(rt, target, dmg);
     if (ok) {
         sound(rt.e.dimension, "game.player.attack.strong", tc, 0.8, 1);
         if (target.typeId === "minecraft:player") {
@@ -85,6 +102,74 @@ export function scriptedHit(rt, target, reach, mult = 1) {
         }
     }
     return ok;
+}
+/** Mobs that shrug off hits from other mobs (the Wither ignores undead, the dragon only really takes player hits). */
+const BOSSES = new Set(["minecraft:ender_dragon", "minecraft:wither", "minecraft:elder_guardian", "minecraft:warden"]);
+function healthOf(e) {
+    try {
+        return e.getComponent("minecraft:health");
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * Hurt a mob like a player's hit would. If the game won't count a mob's hit on a boss (no damage
+ * taken), the damage goes straight onto its health instead — so a dragon or Wither fight always
+ * makes progress. Players are never forced: a raised shield or creative mode still stops it.
+ */
+export function dealDamage(rt, target, dmg, cause = EntityDamageCause.entityAttack) {
+    const h = healthOf(target);
+    const before = h?.currentValue;
+    let ok = false;
+    try {
+        ok = target.applyDamage(dmg, { cause, damagingEntity: rt.e });
+    }
+    catch {
+        ok = false;
+    }
+    let isPlayer = false;
+    try {
+        isPlayer = target.typeId === "minecraft:player";
+    }
+    catch {
+        return ok;
+    }
+    if (isPlayer || !h || before === undefined)
+        return ok;
+    let after = before;
+    try {
+        after = h.currentValue;
+    }
+    catch {
+        return ok;
+    }
+    if (ok && after < before)
+        return true;
+    if (!BOSSES.has(target.typeId))
+        return ok; // (armor / resistance soaked it up, or it's still flashing from the last hit: normal)
+    // a boss that didn't count the hit: once more without a source (sensors that filter on the attacker skip it)...
+    try {
+        if (target.applyDamage(dmg, { cause: EntityDamageCause.override })) {
+            if (h.currentValue < before)
+                return true;
+        }
+    }
+    catch {
+        /* ignore */
+    }
+    // ...and failing that, straight off its health
+    try {
+        const left = h.currentValue - dmg;
+        if (left <= 0)
+            target.kill();
+        else
+            h.setCurrentValue(left);
+        return true;
+    }
+    catch {
+        return ok;
+    }
 }
 /** Raise the shield between swings while fighting. */
 export function updateShield(rt, p, fighting) {
@@ -241,7 +326,7 @@ export function chaseMode(rt, p) {
             rt.chaseFails++;
         rt.chaseWatch = { t, d };
     }
-    if (rt.chaseFails >= 4 && d <= CFG.BREACH_RANGE && !see && t >= rt.breachUntil) {
+    if (rt.chaseFails >= 3 && d <= CFG.BREACH_RANGE && !see && t >= rt.breachUntil) {
         rt.breachUntil = t + 120;
         rt.chaseFails = 2;
         rt.mover.reset();
@@ -252,8 +337,11 @@ export function chaseMode(rt, p) {
             return;
         rt.breachUntil = 0;
     }
-    // after a few failed tries, plan greedily: straight through walls rather than around them
-    const weight = rt.chaseFails >= 2 ? CFG.ASTAR_GREEDY : undefined;
+    // they're up above it (a pillar, a tree, a ledge): pillar straight up to their level and fight there
+    if (climbTo(rt, p, pl, dh, see, d))
+        return;
+    // after a failed try, plan greedily: the quickest line — straight through walls rather than around them
+    const weight = rt.chaseFails >= 1 ? CFG.ASTAR_GREEDY : undefined;
     const f0 = rt.mover.fails;
     if (dh > 40) {
         // far away: head their way in chunks
@@ -285,6 +373,38 @@ export function chaseMode(rt, p) {
     }
     if (d <= CFG.SCRIPT_REACH && see)
         scriptedHit(rt, p, CFG.SCRIPT_REACH);
+}
+/**
+ * Target standing 2+ blocks higher and (nearly) straight above: build up underneath itself until it's
+ * on the same level, swinging whenever they're in reach. Returns true while it's doing that.
+ */
+function climbTo(rt, p, pl, dh, see, d) {
+    const e = rt.e;
+    const f = feetCell(e.location);
+    const above = Math.floor(pl.y + 0.5) - f.y;
+    const C = rt.climb;
+    const busy = !!C && C.pillar.jumpT > 0; // mid-jump: always finish placing that block
+    if (!busy && (above < 2 || dh > 2.6 || buildingCount(rt.s) <= 0 || (C && C.placed.length >= CFG.TOWER_MAX_PILLAR * 2))) {
+        if (C && above < 2)
+            rt.climb = undefined;
+        return false;
+    }
+    if (!rt.climb)
+        rt.climb = { pillar: { jumpT: 0, fromY: 0 }, placed: [] };
+    try {
+        face(e, p.getHeadLocation());
+    }
+    catch {
+        /* ignore */
+    }
+    if (d <= CFG.SCRIPT_REACH + 0.4 && see)
+        scriptedHit(rt, p, CFG.SCRIPT_REACH + 0.4);
+    const r = pillarOnce(rt, rt.climb.pillar, rt.climb.placed);
+    if (r === "fail") {
+        rt.climb = undefined;
+        return false;
+    }
+    return true;
 }
 // ---------------------------------------------------------------- pillars (golems, towering players)
 /** On the ground, or resting on a block we just snapped onto. */

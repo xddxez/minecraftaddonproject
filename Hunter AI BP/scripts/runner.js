@@ -8,10 +8,12 @@ import { craftEyes, endTask, strongholdTask } from "./endgame.js";
 import { lineOfSight, towerCondition, towerKeep } from "./fight.js";
 import { lootTask } from "./loot.js";
 import { PEARL, ROD, SKULL, needsNether, netherTask } from "./nether.js";
-import { pickupScan } from "./pickup.js";
+import { pickupScan, premiumScan } from "./pickup.js";
+import { golemScan, needsIron, startGolem } from "./golem.js";
+import { hostileScan } from "./hostiles.js";
 import { buildPortalAt, netherPortalTask, portalIntact, arrivalPortal } from "./portal.js";
 import { runnerPlan } from "./runplan.js";
-import { RUN_GOAL_LABEL, inv, invTake } from "./session.js";
+import { RUN_GOAL_LABEL, buildingCount, inv, invTake } from "./session.js";
 import { startHide } from "./survive.js";
 import { travelTo } from "./travel.js";
 import { alive, dist, dlog, now, peaceful, sound } from "./util.js";
@@ -230,6 +232,23 @@ export function decideRunner(rt, foe, lastTower) {
     }
     if (rt.golem)
         return "golem";
+    // diamond / netherite gear lying around: go get it
+    if (rt.pick?.premium && !(foe && d <= 3))
+        return "pickup";
+    const prem = premiumScan(rt, foe ? d : Number.POSITIVE_INFINITY);
+    if (prem) {
+        rt.pick = { id: prem.id, since: t, premium: true };
+        return "pickup";
+    }
+    // quick iron: a golem close by while it still needs iron gear
+    if (!foe && e.dimension.id === "minecraft:overworld" && t >= rt.golemCooldownUntil && needsIron(s) &&
+        buildingCount(s) >= CFG.GOLEM_PILLAR + 1) {
+        const g = golemScan(rt);
+        if (g) {
+            startGolem(rt, g);
+            return "golem";
+        }
+    }
     if (foe) {
         let see = false;
         try {
@@ -246,6 +265,9 @@ export function decideRunner(rt, foe, lastTower) {
             return "combat";
         return "chase";
     }
+    // hostile mobs within 15 blocks get cleared out (not while the goal boss is out)
+    if (!bossOut(rt) && hostileScan(rt, Number.POSITIVE_INFINITY, !!rt.seq))
+        return "mobs";
     // things lying around worth picking up
     if (rt.pick)
         return "pickup";

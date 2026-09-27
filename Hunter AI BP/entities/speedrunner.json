@@ -56,6 +56,23 @@
                 ]
               },
               "max_dist": 32
+            },
+            {
+              "filters": {
+                "all_of": [
+                  {
+                    "test": "is_family",
+                    "subject": "other",
+                    "value": "hunter"
+                  },
+                  {
+                    "test": "has_tag",
+                    "subject": "other",
+                    "value": "sr_target"
+                  }
+                ]
+              },
+              "max_dist": 32
             }
           ]
         },
@@ -92,6 +109,7 @@
       "minecraft:type_family": {
         "family": [
           "speedrunner",
+          "player",
           "player_like",
           "mob"
         ]

@@ -1,5 +1,5 @@
 import { holdStill, inWater, jump, mineTick, placeBlock, setVelH, toolsOf, waterPush } from "./actions.js";
-import { HARD, HAZARD, SOLID, WATER as WATER_CLS, classify, standable } from "./blocks.js";
+import { HARD, HAZARD, SOLID, WATER as WATER_CLS, classify, enterable, standable } from "./blocks.js";
 import { CFG } from "./config.js";
 import { BRIDGE, DIGDOWN, DROP, PILLAR, PathJob, SWIM, UP, WALK, terrainCost } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
@@ -15,6 +15,12 @@ function requiredCells(p, s) {
         case PILLAR:
             return [{ x: p.x, y: p.y + 2, z: p.z }, { x: p.x, y: p.y + 3, z: p.z }];
         default:
+            if (s.x !== p.x && s.z !== p.z && s.y === p.y) {
+                // diagonal: the two corner cells have to stay clear too
+                return [{ x: s.x, y: s.y, z: s.z }, { x: s.x, y: s.y + 1, z: s.z },
+                    { x: s.x, y: s.y, z: p.z }, { x: s.x, y: s.y + 1, z: p.z },
+                    { x: p.x, y: s.y, z: s.z }, { x: p.x, y: s.y + 1, z: s.z }];
+            }
             return [{ x: s.x, y: s.y, z: s.z }, { x: s.x, y: s.y + 1, z: s.z }];
     }
 }
@@ -162,7 +168,7 @@ export class Mover {
                             this.jobKey = this.pathKey;
                             this.jobStart = now();
                         }
-                        holdStill(rt);
+                        this.drift(rt);
                         return this.status;
                     }
                 }
@@ -198,9 +204,71 @@ export class Mover {
             }
             return st;
         }
-        if (this.status === "planning")
-            holdStill(rt);
+        if (this.status === "planning" || (this.status === "failed" && now() < this.failUntil))
+            this.drift(rt);
         return this.status;
+    }
+    /**
+     * No path yet (still thinking, or the last one just failed): keep running straight at the goal
+     * instead of standing still, as long as the next block is safe to walk into.
+     */
+    drift(rt) {
+        const e = rt.e;
+        const tg = this.lastGoal?.target;
+        if (!tg || now() < rt.knockUntil) {
+            holdStill(rt);
+            return;
+        }
+        const pos = e.location;
+        const dx = tg.x - pos.x;
+        const dz = tg.z - pos.z;
+        const dh = Math.hypot(dx, dz);
+        if (dh < 1.2 || inWater(e)) {
+            holdStill(rt);
+            return;
+        }
+        const ux = dx / dh;
+        const uz = dz / dh;
+        const f = feetCell(pos);
+        const nx = Math.floor(pos.x + ux * 0.8);
+        const nz = Math.floor(pos.z + uz * 0.8);
+        const dim = e.dimension;
+        const cls = (y) => classify(blockIdAt(dim, { x: nx, y, z: nz }));
+        let ok = false;
+        let up = false;
+        if (enterable(cls(f.y)) && enterable(cls(f.y + 1))) {
+            // flat, or a short drop onto something solid
+            for (let d = 1; d <= CFG.MAX_DROP + 1; d++) {
+                const c = cls(f.y - d);
+                if (c === HAZARD)
+                    break;
+                if (standable(c)) {
+                    ok = true;
+                    break;
+                }
+                if (!enterable(c))
+                    break;
+            }
+        }
+        else if (standable(cls(f.y)) && enterable(cls(f.y + 1)) && enterable(cls(f.y + 2)) &&
+            enterable(classify(blockIdAt(dim, { x: f.x, y: f.y + 2, z: f.z })))) {
+            ok = true; // one block step up
+            up = true;
+        }
+        if (!ok) {
+            holdStill(rt);
+            return;
+        }
+        const spd = Math.min(this.speed, dh);
+        setVelH(e, ux * spd, uz * spd);
+        try {
+            e.setRotation({ x: 0, y: yawTo(pos, { x: tg.x, y: pos.y, z: tg.z }) });
+        }
+        catch {
+            /* ignore */
+        }
+        if (up && e.isOnGround)
+            jump(e);
     }
     fail(rt, why = "blocked") {
         this.failReason = why;
@@ -258,6 +326,45 @@ export class Mover {
         }
         return dh;
     }
+    /**
+     * Sprint-jump along straight, flat, open stretches of the path: 30 second bursts
+     * (CFG.SPRINT_JUMP_TIME), then a short breather of plain sprinting (CFG.SPRINT_JUMP_REST).
+     */
+    sprintJump(rt, s, p) {
+        if (s.kind !== WALK || this.speed < CFG.WALK_SPEED || now() < rt.knockUntil)
+            return false;
+        const t = now();
+        if (t < (rt.sjRestUntil ?? 0))
+            return false;
+        const dx = Math.sign(s.x - p.x);
+        const dz = Math.sign(s.z - p.z);
+        if (dx === 0 && dz === 0)
+            return false;
+        const dim = rt.e.dimension;
+        // the next few steps keep going the same way on the same level, with room overhead for the jump
+        for (let k = 0; k < 3; k++) {
+            const a = this.path[this.i + k];
+            if (!a || a.kind !== WALK || a.y !== s.y)
+                return false;
+            const prev = k === 0 ? p : this.path[this.i + k - 1];
+            if (Math.sign(a.x - prev.x) !== dx || Math.sign(a.z - prev.z) !== dz)
+                return false;
+            if (!enterable(classify(blockIdAt(dim, { x: a.x, y: a.y + 2, z: a.z }))))
+                return false;
+        }
+        if (!enterable(classify(blockIdAt(dim, { x: p.x, y: p.y + 2, z: p.z }))))
+            return false;
+        // a new burst starts after a pause in running; bursts last 30 seconds
+        if (rt.sjSince === undefined || t - (rt.sjLast ?? -999) > 60)
+            rt.sjSince = t;
+        rt.sjLast = t;
+        if (t - rt.sjSince > CFG.SPRINT_JUMP_TIME) {
+            rt.sjRestUntil = t + CFG.SPRINT_JUMP_REST;
+            rt.sjSince = undefined;
+            return false;
+        }
+        return true;
+    }
     reachedStep(s, p, dh, dy) {
         if (s.kind === DROP)
             return dh < 0.55 && dy < 0.4;
@@ -267,6 +374,8 @@ export class Mover {
             return dh < 0.6 && Math.abs(dy) < 0.6;
         if (s.kind === SWIM)
             return dh < 0.45 && dy > -3 && dy < 1.5; // keep going while it floats up
+        if (s.kind === WALK)
+            return dh < 0.45 && dy > -0.8 && dy < 1.4; // (mid sprint-jump counts too)
         return dh < 0.4 && Math.abs(dy) < 0.8;
     }
     follow(rt, depth = 0) {
@@ -328,7 +437,10 @@ export class Mover {
         }
         if (++this.moveT > 100)
             return this.fail(rt, "slow step"); // one step should never take 5 seconds of walking
-        const dh = this.moveToward(rt, s, this.speed);
+        const sj = this.sprintJump(rt, s, p);
+        const dh = this.moveToward(rt, s, sj ? Math.max(this.speed, CFG.SPRINT_JUMP_SPEED) : this.speed);
+        if (sj && e.isOnGround && !inWater(e))
+            jump(e, 0.42); // sprint-jumping, like a player running somewhere
         if (s.kind === UP && e.isOnGround && dh < 1.5 && pos.y < s.y - 0.3)
             jump(e);
         // climbing out of water onto a bank: hop up like a player does

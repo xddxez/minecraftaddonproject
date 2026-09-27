@@ -56,6 +56,23 @@
                 ]
               },
               "max_dist": 32
+            },
+            {
+              "filters": {
+                "all_of": [
+                  {
+                    "test": "is_family",
+                    "subject": "other",
+                    "value": "speedrunner"
+                  },
+                  {
+                    "test": "has_tag",
+                    "subject": "other",
+                    "value": "hunter_target"
+                  }
+                ]
+              },
+              "max_dist": 32
             }
           ]
         },
@@ -76,21 +93,30 @@
         "minecraft:mark_variant": {
           "value": 0
         }
+      },
+      "hunter:skin_steve": {
+        "minecraft:variant": {
+          "value": 0
+        }
+      },
+      "hunter:skin_alex": {
+        "minecraft:variant": {
+          "value": 1
+        }
       }
     },
     "components": {
       "minecraft:type_family": {
         "family": [
           "hunter",
-          "zombie",
-          "undead",
+          "player",
           "monster",
           "mob"
         ]
       },
       "minecraft:collision_box": {
         "width": 0.6,
-        "height": 1.9
+        "height": 1.8
       },
       "minecraft:health": {
         "value": 20,
@@ -322,6 +348,30 @@
       "hunter:golem_alert": {
         "set_property": {
           "hunter:golem_alert": true
+        }
+      },
+      "hunter:skin_steve": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        }
+      },
+      "hunter:skin_alex": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
         }
       }
     }

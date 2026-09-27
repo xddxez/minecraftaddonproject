@@ -3,12 +3,13 @@ import { applyEquipment, holdStill, inWater, setAI, setBlocking } from "./action
 import { checkOwned } from "./adv.js";
 import { eatTick, maybeDrink, maybeEat } from "./consume.js";
 import { blastproofTick } from "./crystal.js";
-import { pickupMode, pickupScan } from "./pickup.js";
+import { pickupMode, pickupScan, premiumScan } from "./pickup.js";
 import { decideRunner, runTask } from "./runner.js";
 import { CFG } from "./config.js";
 import { lavaEscape, mlgTick, unstick, vehicleTick } from "./extras.js";
 import { chaseMode, combatMode, lineOfSight, towerCondition, towerKeep, towerMode } from "./fight.js";
 import { golemMode, golemScan, isHostile, readAlert, startGolem } from "./golem.js";
+import { hostileScan, mobMode } from "./hostiles.js";
 import { hasWeapon, toolItem, weaponItem } from "./items.js";
 import { Mover } from "./mover.js";
 import { fullyGeared, nextPlan } from "./planner.js";
@@ -162,11 +163,19 @@ function decide(rt, p, lastTower) {
             return "hide";
         }
     }
-    // iron golems come first — they are the thing that actually kills it
+    // iron golems come first — they are the thing that actually kills it (and quick iron)
     if (rt.golem)
         return "golem";
+    // diamond / netherite gear lying around: drop everything else and grab it
+    if (rt.pick?.premium && !(p && d <= 3))
+        return "pickup";
+    const prem = premiumScan(rt, p ? d : Number.POSITIVE_INFINITY);
+    if (prem) {
+        rt.pick = { id: prem.id, since: t, premium: true };
+        return "pickup";
+    }
     if (t >= rt.golemCooldownUntil) {
-        const g = golemScan(rt);
+        const g = golemScan(rt, !(p && d <= 12)); // (the player right there: no detours for far golems)
         if (g) {
             if (buildingCount(s) >= CFG.GOLEM_PILLAR + 1) {
                 startGolem(rt, g);
@@ -182,6 +191,9 @@ function decide(rt, p, lastTower) {
             startRestock(rt, t, "golem");
         }
     }
+    // hostile mobs within 15 blocks get cleared out (closing in on the player: only ones right on it)
+    if (hostileScan(rt, d, !!rt.seq))
+        return "mobs";
     // stuff lying around: walk over for anything good (not in the middle of a close fight)
     if (rt.pick)
         return "pickup";
@@ -229,6 +241,7 @@ function decide(rt, p, lastTower) {
 function enterMode(rt, mode) {
     if (rt.mode === "tower")
         rt.tower = undefined;
+    rt.climb = undefined;
     if (rt.mode === "golem" && mode !== "golem")
         rt.golem = undefined;
     if (mode !== "pickup")
@@ -256,7 +269,7 @@ function defaultHand(rt, p) {
     const w = weaponItem(g);
     const pick = toolItem("pickaxe", g.pickaxe);
     if (rt.mode === "combat" || rt.mode === "tower" || rt.mode === "golem" || rt.mode === "flee" ||
-        rt.mode === "hide" || rt.mode === "wait")
+        rt.mode === "hide" || rt.mode === "wait" || rt.mode === "mobs")
         return w || pick;
     if (p) {
         try {
@@ -369,6 +382,10 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
         case "pickup":
             if (!pickupMode(rt))
                 rt.pick = undefined;
+            break;
+        case "mobs":
+            if (!mobMode(rt))
+                holdStill(rt);
             break;
         case "hide":
             hideMode(rt, p);

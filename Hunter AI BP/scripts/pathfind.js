@@ -138,6 +138,7 @@ export function terrainCost(dim, a, b, tools) {
 }
 const INF = Number.POSITIVE_INFINITY;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const DIAGS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 /**
  * Incremental A* over block cells. Costs are roughly "time": walking is cheap,
  * digging costs its real break time, so the result is the quickest route —
@@ -234,6 +235,12 @@ export class PathJob {
         steps.reverse();
         this.path = steps;
     }
+    /** Feet and head cell both open air (no digging, no water). */
+    open2(x, y, z) {
+        const a = this.view.cls(x, y, z);
+        const b = this.view.cls(x, y + 1, z);
+        return (a === AIR || a === PASS) && (b === AIR || b === PASS);
+    }
     dryAt(x, y, z) {
         const c = this.view.cls(x, y, z);
         return (c === AIR || c === PASS) && standable(this.view.cls(x, y - 1, z));
@@ -295,7 +302,7 @@ export class PathJob {
                 else if (fc === HAZARD) {
                     // bridge over lava / fire by covering it
                     if (canPlace && (LAVA_SET.has(floorId) || floorId === "minecraft:fire" || floorId === "minecraft:soul_fire")) {
-                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 1 + CFG.BRIDGE_COST * 2 + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
                 else {
@@ -317,9 +324,9 @@ export class PathJob {
                         if (below === HAZARD)
                             break;
                     }
-                    // or bridge across it
+                    // or bridge straight across it (cheap enough that it crosses a ravine instead of walking around)
                     if (canPlace && (fc === AIR || fc === PASS || fc === WATER)) {
-                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 1 + CFG.BRIDGE_COST + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
             }
@@ -330,6 +337,19 @@ export class PathJob {
                 if (a < INF && b < INF)
                     this.push(nx, y + 1, nz, g + 1.6 + headroom + a + b, UP, used, n.k);
             }
+        }
+        // diagonal steps (walking, or bridging diagonally across a gap) — only where the body fits past
+        // both corners without digging, so it never clips a corner
+        for (const [dx, dz] of DIAGS) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (!this.open2(nx, y, nz) || !this.open2(x + dx, y, z) || !this.open2(x, y, z + dz))
+                continue;
+            const fc = v.cls(nx, y - 1, nz);
+            if (standable(fc))
+                this.push(nx, y, nz, g + 1.414, WALK, used, n.k);
+            else if (canPlace && (fc === AIR || fc === PASS || fc === WATER))
+                this.push(nx, y, nz, g + 1.414 + CFG.BRIDGE_COST, BRIDGE, used + 1, n.k);
         }
         // dig straight down
         if (floorC === SOLID && this.opts.canDig && !this.lavaNear(x, y - 1, z)) {
@@ -353,11 +373,14 @@ export class PathJob {
                     break;
             }
         }
-        // pillar up (jump and place a block underneath) — needs room for the jump too
-        if (canPlace && standable(floorC) && (hereC === AIR || hereC === PASS) && headroom < INF) {
+        // pillar up (jump and place a block underneath) — needs room for the jump too. Standing on a block
+        // this path already placed (pillar / bridge) counts as solid ground, so it can keep pillaring.
+        const kindHere = this.kindOf.get(n.k);
+        const onPlaced = kindHere === PILLAR || kindHere === BRIDGE;
+        if (canPlace && (standable(floorC) || onPlaced) && (hereC === AIR || hereC === PASS) && headroom < INF) {
             const jumpRoom = this.enterCost(x, y + 3, z);
             if (jumpRoom < INF)
-                this.push(x, y + 1, z, g + 2.5 + headroom + jumpRoom, PILLAR, used + 1, n.k);
+                this.push(x, y + 1, z, g + CFG.PILLAR_COST + headroom + jumpRoom, PILLAR, used + 1, n.k);
         }
         // swim up / down
         if (hereC === WATER) {

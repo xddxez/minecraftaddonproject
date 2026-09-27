@@ -74,15 +74,24 @@ function watchGolem(rt, g, t) {
  * Look around for golems. Returns the golem to deal with right now: an angry one within 16
  * blocks (always first), or a calm one within 7 blocks (to go and pick a fight with).
  */
-export function golemScan(rt) {
+/** Still short of iron gear (sword, pickaxe, bucket, chestplate) and ingots: a golem is quick iron. */
+export function needsIron(s) {
+    const g = s.gear;
+    const short = g.sword < 3 || g.pickaxe < 3 || g.bucket < 1 || (s.kind !== "runner" && g.chest < 3);
+    return short && (s.inv[IRON] ?? 0) < 12;
+}
+/** `wide`: allowed to look far out for a calm golem when it needs iron (not while its target is close). */
+export function golemScan(rt, wide = true) {
     const t = now();
     if (t - rt.lastGolemScan < 4)
         return undefined;
     rt.lastGolemScan = t;
     readAlert(rt);
+    // needing iron, it goes looking for golems much further out
+    const detect = wide && needsIron(rt.s) ? CFG.GOLEM_IRON_DETECT : CFG.GOLEM_DETECT;
     let list;
     try {
-        list = rt.e.dimension.getEntities({ type: "minecraft:iron_golem", location: rt.e.location, maxDistance: CFG.GOLEM_SCAN });
+        list = rt.e.dimension.getEntities({ type: "minecraft:iron_golem", location: rt.e.location, maxDistance: Math.max(CFG.GOLEM_SCAN, detect) });
     }
     catch {
         return undefined;
@@ -96,7 +105,7 @@ export function golemScan(rt) {
         // gave up on this one (couldn't reach it from the pillar): leave it be unless it's right on us
         if ((rt.ignoredGolems.get(g.id) ?? 0) > t && !(hostile && d <= 5))
             continue;
-        if (!hostile && d > CFG.GOLEM_DETECT)
+        if (!hostile && d > detect)
             continue; // calm and not close: leave it alone
         const score = d - (hostile ? 100 : 0);
         if (score < pickScore) {
@@ -371,7 +380,7 @@ export function golemMode(rt) {
             }
             // high enough: about 4 blocks above wherever the golem is standing (at least 2 above the
             // ground here, even if it's down in a hole or a pond)
-            const want = Math.max((golem ? Math.floor(golem.location.y + 0.5) : G.baseY) + CFG.GOLEM_PILLAR, G.baseY + 2);
+            const want = Math.max((golem ? Math.floor(golem.location.y + 0.5) : G.baseY) + CFG.GOLEM_PILLAR + (G.extra ?? 0), G.baseY + 2);
             if (G.pillar.jumpT === 0 && G.placed.length > 0 && grounded(e) &&
                 (feetCell(e.location).y >= want || G.placed.length >= CFG.GOLEM_PILLAR + 4)) {
                 G.phase = "poke";
@@ -396,6 +405,21 @@ export function golemMode(rt) {
         }
         case "poke": {
             holdStill(rt);
+            // knocked sideways on the pillar top: step right back onto the middle of it
+            if (G.placed.length > 0 && grounded(e) === false) {
+                const top = G.placed[G.placed.length - 1];
+                const l = e.location;
+                const off = Math.hypot(top.x + 0.5 - l.x, top.z + 0.5 - l.z);
+                if (off > 0.35 && off < 1.6 && l.y >= top.y + 0.5) {
+                    try {
+                        e.teleport({ x: top.x + 0.5, y: top.y + 1, z: top.z + 0.5 });
+                        e.clearVelocity();
+                    }
+                    catch {
+                        /* ignore */
+                    }
+                }
+            }
             if (!golem)
                 return;
             face(e, golemCenter(golem));
@@ -439,7 +463,7 @@ export function golemMode(rt) {
                     return;
                 }
                 const below = { x: f.x, y: f.y - 1, z: f.z };
-                if (t - G.lastHit > 40 && f.y > Math.max(gy + CFG.GOLEM_PILLAR, G.baseY + 2) && G.placed.some((c) => sameCell(c, below))) {
+                if (t - G.lastHit > 40 && f.y > Math.max(gy + CFG.GOLEM_PILLAR + (G.extra ?? 0), G.baseY + 2) && G.placed.some((c) => sameCell(c, below))) {
                     G.lowerTo = f.y - 1;
                     G.phase = "lower";
                     return;
@@ -500,6 +524,16 @@ export function golemMode(rt) {
 export function onGolemHitHunter(rt, golem) {
     const gl = { ...golem.location };
     markHostile(rt, golem.id, 600);
+    // already up its pillar and still got reached: don't jump down into it — build one higher
+    const G = rt.golem;
+    if (G && G.id === golem.id && G.placed.length >= 2 && rt.s.hp > 6 && buildingCount(rt.s) > 0 &&
+        (G.phase === "poke" || G.phase === "pillar" || G.phase === "lower") && (G.extra ?? 0) < 3) {
+        G.extra = (G.extra ?? 0) + 1;
+        G.phase = "pillar";
+        G.since = now();
+        dlog(`${rt.s.name} still in golem reach — building higher`);
+        return;
+    }
     if (rt.golem && rt.golem.placed.length > 0) {
         try {
             const l = rt.e.location;

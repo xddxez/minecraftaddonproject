@@ -54,6 +54,7 @@ export const CFG = {
     // ---- Iron golems ----
     GOLEM_SCAN: 16, // watches golems this far away and notices when one comes for it
     GOLEM_DETECT: 7, // goes and picks a fight with a calm golem this close
+    GOLEM_IRON_DETECT: 28, // ...or this far away while it still needs iron gear (golems = quick iron)
     GOLEM_BACKOFF: 8, // after angering a golem it runs until the golem is about this far, then pillars
     GOLEM_PILLAR: 4,
     GOLEM_REACH: 5.5,
@@ -68,8 +69,11 @@ export const CFG = {
     MLG_MIN_FALL: 5, // only clutches falls longer than this
     MLG_MIN_GAP: 3, // water goes down at least this far below the hunter
     // ---- Movement ----
-    WALK_SPEED: 0.22,
+    WALK_SPEED: 0.27, // always sprinting, like a player in a speedrun
     RUN_SPEED: 0.29, // a bit faster than a sprinting player
+    SPRINT_JUMP_SPEED: 0.35, // sprint-jumping on straight open ground (~7 blocks/second)
+    SPRINT_JUMP_TIME: 600, // sprint-jumps in 30 second bursts...
+    SPRINT_JUMP_REST: 100, // ...with 5 seconds of plain sprinting in between
     ESCAPE_SPEED: 0.34, // running away (low health, golems): about sprint-jumping speed
     BOAT_SPEED: 0.4, // boat speed on water (~8 blocks/second)
     // ---- Resources ----
@@ -98,12 +102,16 @@ export const CFG = {
     OBSIDIAN: 12, // 10 for the portal + spares for crystal PvP
     EXPLORE_LEGS: 8, // legs of ~30 blocks before it settles for what it can find
     HUD_EVERY: 10,
+    // ---- Hostile mobs ----
+    MOB_RANGE: 15, // kills every hostile mob within this distance (animals are left alone)
     // ---- Items on the ground ----
     PICKUP_SCAN: 10, // looks for dropped items this far away
     PICKUP_SCAN_RUNNER: 16, // (the Speedrunner isn't chasing anyone: it looks around more)
     PICKUP_DETOUR: 30, // walks over for items worth at least this much
+    PREMIUM_SCAN: 24, // spots dropped diamond / netherite tools and armor this far away (and goes for them first)
     // ---- End crystal PvP ----
-    CRYSTAL_COOLDOWN: 36,
+    CRYSTAL_COOLDOWN: 12, // ticks between crystals (was 36: much faster crystal PvP now)
+    CRYSTAL_HIT_DELAY: 1, // place → hit on the very next tick
     CRYSTAL_MIN: 2.2,
     CRYSTAL_MAX: 5.5,
     // ---- Pathfinding ----
@@ -113,7 +121,9 @@ export const CFG = {
     ASTAR_WEIGHT: 1.3, // >1 = decides much faster, paths only slightly longer
     ASTAR_GREEDY: 4, // used after failures: bulldozes straight through walls
     ASTAR_FINISH: 12, // a new goal waits this many ticks for the current search to finish
-    BREACH_RANGE: 12, // pathing keeps failing this close to the player → tunnel straight at them
+    BREACH_RANGE: 20, // pathing keeps failing this close to the player → tunnel straight at them
     MAX_DROP: 3,
+    BRIDGE_COST: 0.8, // extra path cost per bridged block (low: it bridges straight across ravines and gaps)
+    PILLAR_COST: 2.0, // path cost of one block of pillaring up
     MAX_BREAK_TICKS: 240,
 };

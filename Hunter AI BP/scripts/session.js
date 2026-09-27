@@ -1,4 +1,4 @@
-import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog } from "./blocks.js";
+import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog, isPlaceableBlock, isWoodItem } from "./blocks.js";
 import { CFG } from "./config.js";
 import { emptyGear, kitGear, randomName } from "./items.js";
 export const RUN_GOALS = ["dragon", "diamond", "golem", "warden", "elder", "wither"];
@@ -23,6 +23,7 @@ export function newSession(id, targetId, targetName, dim, loc) {
         gear: emptyGear(),
         deaths: 0,
         kind: "hunter",
+        skin: Math.random() < 0.5 ? 0 : 1,
     };
 }
 export function newRunSession(id, dim, loc, goal) {
@@ -129,25 +130,79 @@ export function logCount(s) {
 export function stoneCount(s) {
     return invSum(s, STONE_MATERIALS);
 }
+/** Wood it keeps back for crafting (planks for sticks/shield/table, a few logs to make more). */
+const WOOD_KEEP = { planks: 8, logs: 4 };
+const BUILDING_PRIORITY = new Map(BUILDING_ITEMS.map((id, i) => [id, i]));
+/**
+ * Every block in its inventory it may build with, cheapest first, and how many of each it can spend:
+ * junk blocks (dirt, netherrack, stone types...) → any other full block it picked up (bricks, sandstone,
+ * wool...) → spare planks → spare logs. (Wood it still needs for crafting is never spent.)
+ */
+export function buildingStock(s) {
+    const cheap = [];
+    const other = [];
+    const wood = [];
+    let planks = 0;
+    let logs = 0;
+    for (const id in s.inv) {
+        const n = s.inv[id] ?? 0;
+        if (n <= 0 || !isPlaceableBlock(id))
+            continue;
+        if (isWoodItem(id)) {
+            wood.push(id);
+            if (isLog(id))
+                logs += n;
+            else
+                planks += n;
+        }
+        else if (BUILDING_PRIORITY.has(id))
+            cheap.push(id);
+        else
+            other.push(id);
+    }
+    cheap.sort((a, b) => (BUILDING_PRIORITY.get(a) ?? 0) - (BUILDING_PRIORITY.get(b) ?? 0));
+    other.sort();
+    const out = [];
+    for (const id of cheap)
+        out.push({ id, n: s.inv[id] ?? 0 });
+    for (const id of other)
+        out.push({ id, n: s.inv[id] ?? 0 });
+    let plankSpare = Math.max(0, planks - WOOD_KEEP.planks);
+    let logSpare = Math.max(0, logs - WOOD_KEEP.logs);
+    for (const id of wood) {
+        if (isLog(id))
+            continue;
+        const n = Math.min(plankSpare, s.inv[id] ?? 0);
+        if (n > 0)
+            out.push({ id, n });
+        plankSpare -= n;
+    }
+    for (const id of wood) {
+        if (!isLog(id))
+            continue;
+        const n = Math.min(logSpare, s.inv[id] ?? 0);
+        if (n > 0)
+            out.push({ id, n });
+        logSpare -= n;
+    }
+    return out;
+}
 export function buildingCount(s) {
-    return invSum(s, BUILDING_ITEMS);
+    let t = 0;
+    for (const b of buildingStock(s))
+        t += b.n;
+    return t;
 }
 /** The block it would place next (without using it up). */
 export function peekBuildingBlock(s) {
-    for (const id of BUILDING_ITEMS)
-        if ((s.inv[id] ?? 0) > 0)
-            return id;
-    return undefined;
+    return buildingStock(s)[0]?.id;
 }
 /** Remove one building block from the stockpile and return its id. */
 export function takeBuildingBlock(s) {
-    for (const id of BUILDING_ITEMS) {
-        if ((s.inv[id] ?? 0) > 0) {
-            invTake(s, id, 1);
-            return id;
-        }
-    }
-    return undefined;
+    const id = peekBuildingBlock(s);
+    if (id)
+        invTake(s, id, 1);
+    return id;
 }
 /** Add a mined drop. Building blocks are capped per type so it doesn't hoard stacks of cobblestone. */
 export function collect(s, id) {

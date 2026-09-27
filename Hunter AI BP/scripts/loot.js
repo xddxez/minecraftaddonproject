@@ -5,6 +5,7 @@ import { goalMine } from "./pathfind.js";
 import { itemValue } from "./pickup.js";
 import { ScanJob } from "./scan.js";
 import { collect, invAdd } from "./session.js";
+import { absorbGear } from "./items.js";
 import { isBuildingItem } from "./blocks.js";
 import { CFG } from "./config.js";
 import { blockIdAt, center, ckey, dist, dlog, face, now, sound } from "./util.js";
@@ -95,6 +96,7 @@ function openChest(rt, p) {
         sound(dim, "random.pop", rt.e.location, 0.6, 1.2);
         dlog(`${s.name} looted a chest (${taken} items)`);
     }
+    absorbGear(s); // looted swords / armor go on right away (and count as owned)
     checkOwned(s);
     sound(dim, "random.chestclosed", center(p), 0.8, 1);
 }

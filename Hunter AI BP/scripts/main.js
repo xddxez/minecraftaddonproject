@@ -6,6 +6,7 @@ import { openBook } from "./book.js";
 import { markPlayerChest } from "./chests.js";
 import { BOOK_ID, CFG, ENTITY_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
+import { onBotHurtBy } from "./hostiles.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
@@ -101,9 +102,12 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         rt.knockUntil = t + 8; // let knockback play out
         if (src && src.typeId === "minecraft:iron_golem")
             onGolemHitHunter(rt, src);
-        // a player hit the Speedrunner (sword, arrow, anything): it fights back
-        if (rt.s.kind === "runner" && isPlayer(src))
+        // a player or a Hunter hit the Speedrunner (sword, arrow, anything): it fights back
+        if (rt.s.kind === "runner" && (isPlayer(src) || src?.typeId === ENTITY_ID))
             engageRunner(rt, src);
+        // a hostile mob hit it: that one gets dealt with
+        else if (src && !isPlayer(src) && !isHunterEntity(src))
+            onBotHurtBy(rt, src);
         return;
     }
     if (src && isHunterEntity(src)) {

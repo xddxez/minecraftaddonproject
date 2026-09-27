@@ -1,5 +1,5 @@
 import { CFG } from "./config.js";
-import { PLAN, goalDone, goalLabel, goalTier, recipe } from "./items.js";
+import { PLAN, absorbGear, goalDone, goalLabel, goalTier, recipe } from "./items.js";
 import { buildingCount, inv, invSum, logCount, stoneCount } from "./session.js";
 export const STICK = "minecraft:stick";
 export const TABLE = "minecraft:crafting_table";
@@ -48,13 +48,15 @@ function batchNeed(s, mat, cap) {
 }
 /** Decide the next small step toward the next piece of gear. */
 export function nextPlan(s, tableNear, furnaceNear, t, restock = false) {
+    absorbGear(s); // gear already in the bag counts as owned
+
     // Building blocks for pillars, bridges and hiding: once it has a shovel it digs a big pile of
     // dirt (and tops it up whenever it runs low).
     const blocks = buildingCount(s);
     if (blocks >= CFG.STOCKPILE_TARGET)
         s.stocking = false;
-    else if (blocks < CFG.STOCKPILE_MIN && (s.gear.shovel >= 1 || restock))
-        s.stocking = true;
+    else if (blocks < CFG.STOCKPILE_MIN && (s.gear.shovel >= 1 || s.gear.pickaxe >= 1 || restock))
+        s.stocking = true; // (it always wants a stack of blocks for bridging and pillaring)
     if (restock)
         return { t: "gather", res: "dirt", count: Math.max(8, CFG.STOCKPILE_TARGET - blocks) };
     const goal = firstGoal(s, t);

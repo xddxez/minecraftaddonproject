@@ -3,7 +3,7 @@ import { holdStill, jump, setAI, setBlocking, swing } from "./actions.js";
 import { grant } from "./adv.js";
 import { CFG } from "./config.js";
 import { crystalTick, crystalsLeft } from "./crystal.js";
-import { grounded, lineOfSight, scriptedHit } from "./fight.js";
+import { dealDamage, grounded, lineOfSight, scriptedHit } from "./fight.js";
 import { centerOf, shootArrow } from "./mobfight.js";
 import { EYE, PEARL, POWDER, ROD } from "./nether.js";
 import { ScanJob } from "./scan.js";
@@ -646,7 +646,7 @@ function fightDragon(rt, dragon, ES) {
                 if (!alive(dragon))
                     return;
                 try {
-                    dragon.applyDamage(6, { cause: EntityDamageCause.projectile, damagingEntity: e });
+                    dealDamage(rt, dragon, 6, EntityDamageCause.projectile);
                 }
                 catch {
                     /* ignore */

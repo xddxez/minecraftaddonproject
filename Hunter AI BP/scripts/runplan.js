@@ -1,5 +1,5 @@
 import { CFG } from "./config.js";
-import { RUN_PLAN_DIAMOND, RUN_PLAN_IRON, RUN_PLAN_STONE, RUN_PLAN_WOOD, goalDone, goalTier, recipe, } from "./items.js";
+import { RUN_PLAN_DIAMOND, RUN_PLAN_IRON, RUN_PLAN_STONE, RUN_PLAN_WOOD, absorbGear, goalDone, goalTier, recipe, } from "./items.js";
 import { DIAMOND, FURNACE, INGOT, RAW_IRON, STICK, TABLE, plankCount } from "./planner.js";
 import { buildingCount, inv, logCount, stoneCount } from "./session.js";
 /**
@@ -96,11 +96,13 @@ function woodPlan(s, planks, sticks, tableNear) {
 }
 /** The Speedrunner's next step toward its gear (and the optional golden apples). */
 export function runnerPlan(s, tableNear, furnaceNear, t, restock) {
+    // check the bag first: gear it already owns is never crafted again (iron sword → no stone sword)
+    absorbGear(s);
     const blocks = buildingCount(s);
     if (blocks >= CFG.STOCKPILE_TARGET)
         s.stocking = false;
-    else if (blocks < CFG.STOCKPILE_MIN && (s.gear.shovel >= 1 || restock))
-        s.stocking = true;
+    else if (blocks < CFG.STOCKPILE_MIN && (s.gear.shovel >= 1 || s.gear.pickaxe >= 1 || restock))
+        s.stocking = true; // (it always wants a stack of blocks for bridging and pillaring)
     if (restock)
         return { t: "gather", res: "dirt", count: Math.max(8, CFG.STOCKPILE_TARGET - blocks) };
     // raw ore in the bag: smelt it (coal first)
