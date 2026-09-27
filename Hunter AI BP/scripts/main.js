@@ -1,10 +1,17 @@
 import { EquipmentSlot, system, world } from "@minecraft/server";
 import { setBlocking } from "./actions.js";
-import { CFG, ENTITY_ID } from "./config.js";
-import { onGolemDied, onGolemHitHunter } from "./golem.js";
-import { allRuntimes, isHunterEntity, loadSessions, onHunterDied, onPlayerTowered, reconcile, reconcileAll, rtForEntityId, skipToTier, startHunt, statusLines, stopAll, tickAll, } from "./sessions.js";
-import { isDebug, now, setDebug, sound } from "./util.js";
-// ---------------------------------------------------------------- hunter lifecycle
+import { grant } from "./adv.js";
+import { CHEST_BLOCKS } from "./blocks.js";
+import { openBook } from "./book.js";
+import { markPlayerChest } from "./chests.js";
+import { BOOK_ID, CFG, ENTITY_ID, RUNNER_ID } from "./config.js";
+import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
+import { parseKit } from "./items.js";
+import { onRunnerKill } from "./runner.js";
+import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
+import { allRuntimes, engageRunner, getGlobalGoal, giveBook, isHunterEntity, isRunnerEntity, loadSessions, onHunterDied, onPlayerTowered, reconcile, reconcileAll, rtForEntityId, setRunnerGoal, skipToTier, startHunt, startRunner, statusLines, stopAll, tickAll, } from "./sessions.js";
+import { isDebug, now, peaceful, setDebug, sound } from "./util.js";
+// ---------------------------------------------------------------- lifecycle
 world.afterEvents.entitySpawn.subscribe((ev) => {
     if (isHunterEntity(ev.entity))
         reconcile(ev.entity);
@@ -13,6 +20,38 @@ world.afterEvents.entityLoad.subscribe((ev) => {
     if (isHunterEntity(ev.entity))
         reconcile(ev.entity);
 });
+function isPlayer(e) {
+    try {
+        return !!e && e.typeId === "minecraft:player";
+    }
+    catch {
+        return false;
+    }
+}
+/** Which Speedrunner (if any) gets the credit for a kill. */
+function creditedRunner(deadId, type, killer) {
+    if (killer) {
+        try {
+            if (isRunnerEntity(killer))
+                return rtForEntityId(killer.id);
+            if (isPlayer(killer) || isHunterEntity(killer))
+                return undefined;
+        }
+        catch {
+            /* the killer is gone: fall through */
+        }
+    }
+    // no killer (it fell, burned, got caught in a crystal blast...): whoever was fighting it
+    for (const rt of allRuntimes()) {
+        if (rt.s.kind !== "runner")
+            continue;
+        if (rt.golem?.id === deadId || rt.runner?.fight?.id === deadId)
+            return rt;
+        if (type === "minecraft:ender_dragon" && rt.runner?.end?.phase === "dragon")
+            return rt;
+    }
+    return undefined;
+}
 world.afterEvents.entityDie.subscribe((ev) => {
     const dead = ev.deadEntity;
     let type = "";
@@ -24,21 +63,30 @@ world.afterEvents.entityDie.subscribe((ev) => {
     catch {
         return;
     }
-    if (type === ENTITY_ID) {
+    if (type === ENTITY_ID || type === RUNNER_ID) {
         onHunterDied(dead);
         return;
     }
-    if (type === "minecraft:iron_golem") {
-        let loc;
-        try {
-            loc = { ...dead.location };
-        }
-        catch {
-            loc = undefined;
-        }
+    let loc;
+    try {
+        loc = { ...dead.location };
+    }
+    catch {
+        loc = undefined;
+    }
+    if (type === "minecraft:iron_golem")
         for (const rt of allRuntimes())
             onGolemDied(rt, id, loc);
+    let killer;
+    try {
+        killer = ev.damageSource.damagingEntity;
     }
+    catch {
+        killer = undefined;
+    }
+    const rt = creditedRunner(id, type, killer);
+    if (rt)
+        onRunnerKill(rt, dead, loc ?? rt.e.location);
 });
 // ---------------------------------------------------------------- combat bookkeeping
 world.afterEvents.entityHurt.subscribe((ev) => {
@@ -53,6 +101,9 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         rt.knockUntil = t + 8; // let knockback play out
         if (src && src.typeId === "minecraft:iron_golem")
             onGolemHitHunter(rt, src);
+        // a player hit the Speedrunner (sword, arrow, anything): it fights back
+        if (rt.s.kind === "runner" && isPlayer(src))
+            engageRunner(rt, src);
         return;
     }
     if (src && isHunterEntity(src)) {
@@ -60,6 +111,9 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         if (rt) {
             rt.lastMeleeHit = t;
             rt.lastSwing = t;
+            // it hit a golem: that golem is coming for it now
+            if (hurt.typeId === "minecraft:iron_golem")
+                onGolemHurtBy(rt, hurt.id);
         }
     }
 });
@@ -75,10 +129,15 @@ world.afterEvents.entityHitEntity.subscribe((ev) => {
     if (!isHunterEntity(b))
         return;
     const rt = rtForEntityId(b.id);
-    if (!rt || !rt.blocking)
+    if (!rt)
+        return;
+    // (a hit on its shield does no damage, but it still noticed who swung at it)
+    if (rt.s.kind === "runner" && isPlayer(a))
+        engageRunner(rt, a);
+    if (!rt.blocking)
         return;
     sound(b.dimension, "item.shield.block", b.location, 1, 1);
-    if (a.typeId !== "minecraft:player")
+    if (!isPlayer(a))
         return;
     try {
         const held = a.getComponent("minecraft:equippable")?.getEquipment(EquipmentSlot.Mainhand);
@@ -98,8 +157,21 @@ world.afterEvents.projectileHitEntity.subscribe((ev) => {
     if (!hit || !isHunterEntity(hit))
         return;
     const rt = rtForEntityId(hit.id);
-    if (rt && rt.blocking)
+    if (!rt)
+        return;
+    if (rt.blocking) {
         sound(hit.dimension, "item.shield.block", hit.location, 1, 1);
+        grant(rt.s, "not_today"); // blocked a projectile with its shield
+    }
+    let src;
+    try {
+        src = ev.source;
+    }
+    catch {
+        src = undefined;
+    }
+    if (rt.s.kind === "runner" && isPlayer(src))
+        engageRunner(rt, src);
 });
 // A player placing a block right under their own feet is towering up.
 world.afterEvents.playerPlaceBlock.subscribe((ev) => {
@@ -108,8 +180,55 @@ world.afterEvents.playerPlaceBlock.subscribe((ev) => {
     const l = p.location;
     if (Math.floor(l.x) === b.x && Math.floor(l.z) === b.z && b.y < l.y - 0.4)
         onPlayerTowered(p);
+    playerChest(ev.block);
+});
+/** Chests players place or open are theirs: Speedrunners leave them alone. */
+function playerChest(b) {
+    try {
+        if (CHEST_BLOCKS.includes(b.typeId))
+            markPlayerChest(b.dimension.id, b.location);
+    }
+    catch {
+        /* ignore */
+    }
+}
+// ---------------------------------------------------------------- the goal book
+const bookOpenedAt = new Map();
+function useBook(p) {
+    const t = now();
+    if (t - (bookOpenedAt.get(p.id) ?? -99) < 10)
+        return; // (both events can fire for one click)
+    bookOpenedAt.set(p.id, t);
+    openBook(p);
+}
+world.afterEvents.itemUse.subscribe((ev) => {
+    if (ev.itemStack?.typeId !== BOOK_ID)
+        return;
+    useBook(ev.source);
+});
+// (right-clicking a block with it opens it too)
+world.afterEvents.playerInteractWithBlock.subscribe((ev) => {
+    if (ev.isFirstEvent)
+        playerChest(ev.block);
+    if (ev.itemStack?.typeId !== BOOK_ID || !ev.isFirstEvent)
+        return;
+    useBook(ev.player);
 });
 // ---------------------------------------------------------------- commands (/scriptevent)
+function parseGoal(msg) {
+    const m = msg.trim().toLowerCase();
+    if (!m)
+        return undefined;
+    const alias = {
+        dragon: "dragon", ender_dragon: "dragon", enderdragon: "dragon", end: "dragon",
+        diamond: "diamond", diamonds: "diamond",
+        golem: "golem", iron_golem: "golem", irongolem: "golem",
+        warden: "warden",
+        elder: "elder", elder_guardian: "elder", guardian: "elder",
+        wither: "wither",
+    };
+    return alias[m] ?? RUN_GOALS.find((g) => g.startsWith(m));
+}
 system.afterEvents.scriptEventReceive.subscribe((ev) => {
     const src = ev.sourceEntity;
     const p = src && src.typeId === "minecraft:player" ? src : world.getAllPlayers()[0];
@@ -125,15 +244,46 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
         }
     };
     switch (ev.id) {
-        case "hunter:start":
+        case "hunter:start": {
+            // optional kit: /scriptevent hunter:start hard   (normal | hard | impossible)
+            const kit = parseKit(ev.message);
+            if (peaceful()) {
+                say("§cThe Hunter is a monster: Peaceful removes it. Set the difficulty to Easy or harder first.");
+                break;
+            }
             if (p) {
-                startHunt(p);
-                say("§cA hunter has been released.");
+                startHunt(p, kit);
+                say(kit ? `§cA hunter has been released. §7(kit: ${kit})` : "§cA hunter is coming — pick its kit.");
+            }
+            break;
+        }
+        case "hunter:runner":
+            // /scriptevent hunter:runner [goal]
+            if (p) {
+                const g = parseGoal(ev.message);
+                if (g && g !== getGlobalGoal())
+                    setRunnerGoal(g);
+                startRunner(p);
+                say(`§bA Speedrunner is joining. §7Goal: ${RUN_GOAL_LABEL[getGlobalGoal()]}`);
+            }
+            break;
+        case "hunter:goal": {
+            const g = parseGoal(ev.message);
+            if (g)
+                setRunnerGoal(g);
+            else
+                say(`§7Goals: ${RUN_GOALS.join(", ")} §8(now: ${getGlobalGoal()})`);
+            break;
+        }
+        case "hunter:book":
+            if (p) {
+                giveBook(p);
+                openBook(p);
             }
             break;
         case "hunter:stop":
             stopAll();
-            say("§7All hunters removed.");
+            say("§7All hunters and speedrunners removed.");
             break;
         case "hunter:debug":
             setDebug(!isDebug());
@@ -142,7 +292,7 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
         case "hunter:skip": {
             const tier = Math.max(1, Math.min(4, parseInt(ev.message, 10) || 3));
             const n = skipToTier(tier);
-            say(`§7Gave ${n} hunter(s) ${["", "wood", "stone", "iron", "diamond"][tier]} gear.`);
+            say(`§7Gave ${n} mob(s) ${["", "wood", "stone", "iron", "diamond"][tier]} gear.`);
             break;
         }
         case "hunter:status":

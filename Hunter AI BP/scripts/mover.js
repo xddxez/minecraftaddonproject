@@ -1,7 +1,7 @@
 import { holdStill, inWater, jump, mineTick, placeBlock, setVelH, toolsOf, waterPush } from "./actions.js";
-import { HARD, HAZARD, SOLID, classify, enterable, standable } from "./blocks.js";
+import { HARD, HAZARD, SOLID, WATER as WATER_CLS, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
-import { BRIDGE, DIGDOWN, DROP, PILLAR, PathJob, SWIM, UP, WALK } from "./pathfind.js";
+import { BRIDGE, DIGDOWN, DROP, PILLAR, PathJob, SWIM, UP, WALK, terrainCost } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
 import { blockIdAt, distH, face, feetCell, now, yawTo } from "./util.js";
 function requiredCells(p, s) {
@@ -33,6 +33,7 @@ export class Mover {
         this.fails = 0;
         this.failUntil = 0;
         this.lastOpts = { canDig: true, blocks: 0, tools: { pickaxe: 0, axe: 0, shovel: 0 } };
+        this.jobStart = 0;
         this.bestD = Number.POSITIVE_INFINITY;
         this.noProgress = 0;
         this.stepT = 0;
@@ -46,6 +47,7 @@ export class Mover {
         this.path = [];
         this.i = 0;
         this.job = undefined;
+        this.queued = undefined;
         this.jobKey = "";
         this.pathKey = "";
         this.status = "idle";
@@ -63,28 +65,50 @@ export class Mover {
         this.speed = opts.speed ?? CFG.WALK_SPEED;
         this.canDig = opts.canDig ?? true;
         if (!opts.force) {
-            if (this.job && key === this.jobKey)
+            if (this.job && key === this.jobKey) {
+                this.queued = undefined;
                 return;
+            }
             if (!this.job && key === this.pathKey && this.status === "moving")
                 return;
             if (!this.job && key === this.pathKey && this.status === "failed" && now() < this.failUntil)
                 return;
+            if (this.job && now() - this.jobStart < CFG.ASTAR_FINISH) {
+                // Still working out the last request (the player moved again): finish that search
+                // first instead of throwing it away, then plan for the new spot.
+                this.queued = { goal, key, opts };
+                return;
+            }
         }
+        this.startJob(rt, goal, key, opts);
+    }
+    startJob(rt, goal, key, opts) {
+        this.queued = undefined;
         const start = feetCell(rt.e.location);
+        const tools = toolsOf(rt.s.gear);
+        const canDig = opts.canDig ?? true;
+        let hScale = 1;
+        if (canDig && goal.target) {
+            // underground the straight line is solid rock: expect digging costs so the search heads
+            // straight through instead of flooding the whole area
+            hScale = Math.max(1, 0.85 * terrainCost(rt.e.dimension, { x: start.x + 0.5, y: start.y, z: start.z + 0.5 }, goal.target, tools));
+        }
         this.lastGoal = goal;
         this.lastOpts = {
-            canDig: this.canDig,
-            // keep a few blocks back (golem pillar, emergency walls) unless told to spend everything
-            blocks: opts.noPlace ? 0 : Math.max(0, buildingCount(rt.s) - (opts.reserve ?? CFG.BLOCK_RESERVE)),
-            tools: toolsOf(rt.s.gear),
+            canDig,
+            blocks: opts.noPlace ? 0 : buildingCount(rt.s),
+            tools,
+            weight: opts.weight ?? CFG.ASTAR_WEIGHT,
+            hScale,
         };
         this.job = new PathJob(rt.e.dimension, start, goal, this.lastOpts);
         this.jobKey = key;
+        this.jobStart = now();
         if (this.status !== "moving")
             this.status = "planning";
     }
     tick(rt) {
-        if (this.job && this.job.step(CFG.ASTAR_PER_TICK)) {
+        if (this.job && this.job.step(CFG.ASTAR_PER_TICK, CFG.ASTAR_MS)) {
             const job = this.job;
             this.pathKey = this.jobKey;
             this.job = undefined;
@@ -104,7 +128,7 @@ export class Mover {
                     const wet = inWater(rt.e); // floating bobs up and down, so be looser vertically in water
                     const tolY = wet ? 2.5 : 0.8;
                     let joined = here.x === job.start.x && here.z === job.start.z && wet && Math.abs(here.y - job.start.y) <= 3;
-                    for (let j = 0; j < this.path.length; j++) {
+                    for (let j = 0; j < Math.min(12, this.path.length); j++) {
                         const st = this.path[j];
                         if (st.x === here.x && st.z === here.z && Math.abs(st.y - pos.y) < tolY) {
                             this.prev = st;
@@ -113,26 +137,32 @@ export class Mover {
                         }
                     }
                     if (!joined) {
-                        // standing right next to the path: step onto the closest plain walking cell
-                        let best = -1;
-                        for (let j = 0; j < this.path.length; j++) {
+                        // not exactly on it: join at a walking step right next to where it stands
+                        for (let j = 0; j < Math.min(12, this.path.length); j++) {
                             const st = this.path[j];
-                            if (st.kind !== WALK || Math.abs(st.x - here.x) > 1 || Math.abs(st.z - here.z) > 1 || st.y !== here.y)
-                                continue;
-                            best = j;
-                        }
-                        if (best >= 0) {
-                            this.prev = { x: here.x, y: here.y, z: here.z, kind: WALK };
-                            this.i = best;
-                            joined = true;
+                            if ((st.kind === WALK || st.kind === SWIM) && Math.abs(st.x - here.x) + Math.abs(st.z - here.z) === 1 &&
+                                st.y === here.y && classify(blockIdAt(rt.e.dimension, st)) <= WATER_CLS &&
+                                classify(blockIdAt(rt.e.dimension, { x: st.x, y: st.y + 1, z: st.z })) <= WATER_CLS) {
+                                this.prev = here;
+                                this.i = j;
+                                joined = true;
+                                break;
+                            }
                         }
                     }
                     if (!joined && this.lastGoal) {
                         this.path = [];
                         this.status = "planning";
-                        this.job = new PathJob(rt.e.dimension, here, this.lastGoal, this.lastOpts);
-                        this.jobKey = this.pathKey;
-                        this.drift(rt);
+                        if (this.queued) {
+                            const q = this.queued;
+                            this.startJob(rt, q.goal, q.key, q.opts);
+                        }
+                        else {
+                            this.job = new PathJob(rt.e.dimension, here, this.lastGoal, this.lastOpts);
+                            this.jobKey = this.pathKey;
+                            this.jobStart = now();
+                        }
+                        holdStill(rt);
                         return this.status;
                     }
                 }
@@ -150,74 +180,27 @@ export class Mover {
                 this.fails++;
                 this.failUntil = now() + 20;
             }
-        }
-        if (this.status === "moving")
-            return this.follow(rt);
-        if (this.status === "planning" || (this.status === "failed" && now() < this.failUntil))
-            this.drift(rt);
-        return this.status;
-    }
-    /**
-     * No path yet (still thinking, or the last one failed): keep walking straight at the goal
-     * instead of standing still, as long as the next block is safe to walk into.
-     */
-    drift(rt) {
-        const e = rt.e;
-        const tg = this.lastGoal?.target;
-        if (!tg || now() < rt.knockUntil) {
-            holdStill(rt);
-            return;
-        }
-        const pos = e.location;
-        const dx = tg.x - pos.x;
-        const dz = tg.z - pos.z;
-        const dh = Math.hypot(dx, dz);
-        if (dh < 1.2) {
-            holdStill(rt);
-            return;
-        }
-        const ux = dx / dh;
-        const uz = dz / dh;
-        const f = feetCell(pos);
-        const nx = Math.floor(pos.x + ux * 0.8);
-        const nz = Math.floor(pos.z + uz * 0.8);
-        const dim = e.dimension;
-        const cls = (y) => classify(blockIdAt(dim, { x: nx, y, z: nz }));
-        let ok = false;
-        let up = false;
-        if (enterable(cls(f.y)) && enterable(cls(f.y + 1))) {
-            // flat or a short drop onto something solid
-            for (let d = 1; d <= CFG.MAX_DROP + 1; d++) {
-                const c = cls(f.y - d);
-                if (c === HAZARD)
-                    break;
-                if (standable(c)) {
-                    ok = true;
-                    break;
-                }
-                if (!enterable(c))
-                    break;
+            // a newer request came in while that search ran: plan it now (keep walking the old path meanwhile)
+            if (!this.job && this.queued) {
+                const q = this.queued;
+                if (q.key !== this.pathKey || this.status !== "moving")
+                    this.startJob(rt, q.goal, q.key, q.opts);
+                else
+                    this.queued = undefined;
             }
         }
-        else if (standable(cls(f.y)) && enterable(cls(f.y + 1)) && enterable(cls(f.y + 2)) &&
-            enterable(classify(blockIdAt(dim, { x: f.x, y: f.y + 2, z: f.z })))) {
-            ok = true; // one block step up
-            up = true;
+        if (this.status === "moving") {
+            const st = this.follow(rt);
+            // the old path ran out while the new search is still going: that's not "arrived" at the new goal
+            if (this.job && (st === "arrived" || st === "partial")) {
+                this.status = "planning";
+                return "planning";
+            }
+            return st;
         }
-        if (!ok || inWater(e)) {
+        if (this.status === "planning")
             holdStill(rt);
-            return;
-        }
-        const spd = Math.min(this.speed, dh);
-        setVelH(e, ux * spd, uz * spd);
-        try {
-            e.setRotation({ x: 0, y: yawTo(pos, { x: tg.x, y: pos.y, z: tg.z }) });
-        }
-        catch {
-            /* ignore */
-        }
-        if (up && e.isOnGround)
-            jump(e);
+        return this.status;
     }
     fail(rt, why = "blocked") {
         this.failReason = why;
@@ -348,6 +331,9 @@ export class Mover {
         const dh = this.moveToward(rt, s, this.speed);
         if (s.kind === UP && e.isOnGround && dh < 1.5 && pos.y < s.y - 0.3)
             jump(e);
+        // climbing out of water onto a bank: hop up like a player does
+        else if (s.kind === UP && dh < 1.3 && pos.y < s.y + 0.05 && inWater(e))
+            jump(e, 0.42);
         if (s.kind === SWIM && s.y !== p.y)
             waterPush(e, 0, 0, s.y + (s.y > p.y ? 1 : -1));
         let falling = false;

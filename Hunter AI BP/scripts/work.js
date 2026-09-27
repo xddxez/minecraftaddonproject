@@ -1,9 +1,9 @@
-import { breakBlock, handToolFor, holdStill, mineTick, placeBlock, startSeq, } from "./actions.js";
-import { AIR, BUILD_GATHER_BLOCKS, DIAMOND_BLOCKS, IRON_BLOCKS, LAVA_SET, LOG_BLOCKS, PASS, SOLID, STONE_BLOCKS, STONE_MATERIALS, classify, knownBlockTypes, planksFor, standable, } from "./blocks.js";
+import { breakBlock, handToolFor, holdStill, mineTick, placeBlock, seqTick, startSeq, } from "./actions.js";
+import { AIR, APPLE_LEAVES, BUILD_GATHER_BLOCKS, COAL_BLOCKS, DIAMOND_BLOCKS, DIRT_BLOCKS, GOLD_BLOCKS, GRAVEL_BLOCKS, IRON_BLOCKS, LAVA_SET, LOG_BLOCKS, PASS, SOLID, SOUL_SAND_BLOCKS, STONE_BLOCKS, STONE_MATERIALS, WEB_BLOCKS, classify, knownBlockTypes, planksFor, standable, } from "./blocks.js";
 import { CFG } from "./config.js";
 import { applyGoal, equipSound, goalItem, goalLabel, recipe } from "./items.js";
 import { goalMine, goalNear } from "./pathfind.js";
-import { FURNACE, INGOT, RAW_IRON, STICK, TABLE, plankIds } from "./planner.js";
+import { FURNACE, INGOT, RAW_IRON, STICK, TABLE, plankIds, planLabel, usesFurnace, usesTable } from "./planner.js";
 import { ScanJob } from "./scan.js";
 import { invAdd, invSum, invTake, invTakeAny, logIds } from "./session.js";
 import { blockIdAt, center, ckey, dist, distH, dlog, face, feetCell, now, sound } from "./util.js";
@@ -28,7 +28,8 @@ export function stationNear(rt, which) {
         if (!ok)
             return forget();
     }
-    if (dist(rt.e.location, center(pos)) > 8)
+    // (it walks back to the one it put down instead of making another)
+    if (dist(rt.e.location, center(pos)) > 32)
         return forget();
     return true;
 }
@@ -287,49 +288,131 @@ function craftFurnace(rt) {
         },
     ]);
 }
-function smelt(rt, count) {
+function smelt(rt, count, input = RAW_IRON, output = INGOT, fuel = 0) {
     const f = rt.s.furnace;
     if (!f || !atStation(rt, f))
         return;
     const c = center(f);
-    const steps = [
-        {
+    const steps = [];
+    if (fuel > 0) {
+        steps.push({
             ticks: 8,
-            hand: RAW_IRON,
+            hand: "minecraft:coal",
             anim: "swing",
             face: c,
-            sound: "block.furnace.lit",
-            act: () => setFurnaceLit(rt, f, true),
-        },
-    ];
+            act: () => invTake(rt.s, "minecraft:coal", fuel), // fuel goes in first
+        });
+    }
+    steps.push({
+        ticks: 8,
+        hand: input,
+        anim: "swing",
+        face: c,
+        sound: "block.furnace.lit",
+        act: () => setFurnaceLit(rt, f, true),
+    });
     for (let i = 0; i < count; i++) {
         steps.push({
             ticks: CFG.SMELT_TICKS,
             face: c,
             act: () => {
-                if (!invTake(rt.s, RAW_IRON, 1))
+                if (!invTake(rt.s, input, 1))
                     return false;
-                invAdd(rt.s, INGOT, 1);
+                invAdd(rt.s, output, 1);
             },
         });
     }
-    steps.push({ ticks: 10, hand: INGOT, anim: "swing", face: c, sound: "random.pop", act: () => setFurnaceLit(rt, f, false) });
+    steps.push({ ticks: 10, hand: output, anim: "swing", face: c, sound: "random.pop", act: () => setFurnaceLit(rt, f, false) });
     startSeq(rt, "smelting", steps);
+}
+/** Craft any inventory item (golden apples at the table; blaze powder / eyes of ender in hand). */
+function craftItem(rt, plan) {
+    let c;
+    if (plan.table) {
+        const t = rt.s.table;
+        if (!t || !atStation(rt, t))
+            return;
+        c = center(t);
+    }
+    const first = Object.keys(plan.uses)[0] ?? "";
+    startSeq(rt, plan.label, [
+        { ticks: 6, hand: first, face: c },
+        { ticks: CFG.CRAFT_TICKS, anim: "craft", face: c },
+        {
+            ticks: 10,
+            hand: plan.out,
+            face: c,
+            sound: "random.pop",
+            act: () => {
+                for (const [id, n] of Object.entries(plan.uses))
+                    if ((rt.s.inv[id] ?? 0) < n)
+                        return false;
+                for (const [id, n] of Object.entries(plan.uses))
+                    invTake(rt.s, id, n);
+                invAdd(rt.s, plan.out, plan.outCount);
+                if (plan.out === "minecraft:golden_apple" && rt.s.run)
+                    rt.s.run.gapplesMade = (rt.s.run.gapplesMade ?? 0) + plan.outCount;
+                dlog(`${rt.s.name} crafted ${plan.outCount} ${plan.out}`);
+            },
+        },
+    ]);
 }
 // ---------------------------------------------------------------- gathering
 const typeCache = new Map();
-function resTypes(res) {
-    let t = typeCache.get(res);
+function resTypes(res, dimId) {
+    const key = res + "|" + dimId;
+    let t = typeCache.get(key);
     if (!t) {
-        const raw = res === "log" ? LOG_BLOCKS
-            : res === "stone" ? STONE_BLOCKS
-                : res === "iron" ? IRON_BLOCKS
-                    : res === "diamond" ? DIAMOND_BLOCKS
-                        : BUILD_GATHER_BLOCKS;
+        let raw;
+        switch (res) {
+            case "log":
+                raw = LOG_BLOCKS;
+                break;
+            case "stone":
+                raw = STONE_BLOCKS;
+                break;
+            case "iron":
+                raw = IRON_BLOCKS;
+                break;
+            case "diamond":
+                raw = DIAMOND_BLOCKS;
+                break;
+            case "dirt":
+                // quick to dig and everywhere on the surface; the Nether and End have their own
+                raw = dimId === "minecraft:nether" ? ["minecraft:netherrack"]
+                    : dimId === "minecraft:the_end" ? ["minecraft:end_stone"]
+                        : DIRT_BLOCKS;
+                break;
+            case "coal":
+                raw = COAL_BLOCKS;
+                break;
+            case "gold":
+                raw = GOLD_BLOCKS;
+                break;
+            case "gravel":
+                raw = GRAVEL_BLOCKS;
+                break;
+            case "web":
+                raw = WEB_BLOCKS;
+                break;
+            case "leaves":
+                raw = APPLE_LEAVES;
+                break;
+            case "soul_sand":
+                raw = SOUL_SAND_BLOCKS;
+                break;
+            default:
+                raw = BUILD_GATHER_BLOCKS;
+        }
         t = knownBlockTypes(raw);
-        typeCache.set(res, t);
+        typeCache.set(key, t);
     }
     return t;
+}
+/** Digging material for building blocks: never the column it is standing on (no pits). */
+function notUnderMe(rt, q) {
+    const f = feetCell(rt.e.location);
+    return !(q.x === f.x && q.z === f.z && q.y < f.y);
 }
 function heights(dimId) {
     if (dimId === "minecraft:nether")
@@ -359,6 +442,34 @@ function resY(res, y, dimId) {
             a = lo;
             b = Math.min(16, y + 8);
             break;
+        case "dirt":
+            a = y - 3;
+            b = y + 6;
+            break;
+        case "coal":
+            a = y - 24;
+            b = y + 32;
+            break;
+        case "gold":
+            a = lo;
+            b = Math.min(40, y + 12);
+            break;
+        case "gravel":
+            a = y - 16;
+            b = y + 8;
+            break;
+        case "web":
+            a = lo;
+            b = y + 4;
+            break;
+        case "leaves":
+            a = y - 4;
+            b = y + 24;
+            break;
+        case "soul_sand":
+            a = lo;
+            b = hi;
+            break;
         default:
             a = y - 10;
             b = y + 4;
@@ -375,6 +486,18 @@ function cheatItem(res, dimId) {
             return RAW_IRON;
         case "diamond":
             return "minecraft:diamond";
+        case "coal":
+            return "minecraft:coal";
+        case "gold":
+            return "minecraft:raw_gold";
+        case "gravel":
+            return "minecraft:flint";
+        case "web":
+            return "minecraft:string";
+        case "leaves":
+            return "minecraft:apple";
+        case "soul_sand":
+            return "minecraft:soul_sand";
         default:
             return dimId === "minecraft:nether" ? "minecraft:netherrack" : dimId === "minecraft:the_end" ? "minecraft:end_stone" : "minecraft:dirt";
     }
@@ -406,7 +529,7 @@ function nextTarget(g) {
     g.phaseSince = now();
 }
 /** Tree trunks / ore veins: another matching block touching the one just mined. */
-function connected(rt, b, types) {
+function connected(rt, b, types, building = false) {
     const dim = rt.e.dimension;
     const f = feetCell(rt.e.location);
     let best;
@@ -418,6 +541,8 @@ function connected(rt, b, types) {
                     continue;
                 const c = { x: b.x + dx, y: b.y + dy, z: b.z + dz };
                 if (!types.includes(blockIdAt(dim, c)))
+                    continue;
+                if (building && (!notUnderMe(rt, c) || c.y < (rt.gather?.baseY ?? f.y) - 2 || lavaAround(rt, c)))
                     continue;
                 const reach = goalMine(c).test(f.x, f.y, f.z) ? 0 : 5;
                 const d = reach + Math.abs(dx) + Math.abs(dz) - dy * 0.5;
@@ -482,28 +607,50 @@ function adjacentSolid(rt) {
     return undefined;
 }
 /** Find, walk to (digging if needed) and mine a resource. Falls back to exploring, then to "finding" it. */
-export function gatherTick(rt, res, count, p) {
+export function gatherTick(rt, res, count, p, optional = false) {
     const t = now();
     const dim = rt.e.dimension;
     let g = rt.gather;
     if (!g || g.res !== res) {
-        g = rt.gather = { res, need: count, got: 0, phase: "scan", cands: [], black: new Set(), tries: 0, phaseSince: t };
+        g = rt.gather = {
+            res, need: count, got: 0, phase: "scan", cands: [], black: new Set(), tries: 0, phaseSince: t,
+            baseY: feetCell(rt.e.location).y,
+        };
     }
     g.need = count;
-    const types = resTypes(res);
+    // no dirt around (underground)? any stone-ish block will do
+    const kind = res === "dirt" && g.alt ? "building" : res;
+    const types = resTypes(kind, dim.id);
+    const building = res === "dirt" || res === "building";
     switch (g.phase) {
         case "scan": {
             holdStill(rt);
+            if (!g.scan && g.baseY !== undefined && building) {
+                // picked back up somewhere else (chased the player into a cave...): measure from here
+                const fy = feetCell(rt.e.location).y;
+                if (fy < g.baseY - 2 || fy > g.baseY + 4) {
+                    g.baseY = fy;
+                    g.alt = false;
+                    g.tries = 0;
+                }
+            }
             if (!g.scan) {
                 const pos = rt.e.location;
-                const [y0, y1] = resY(res, Math.floor(pos.y), dim.id);
+                const [y0, y1] = resY(kind, Math.floor(pos.y), dim.id);
                 const black = g.black;
-                g.scan = new ScanJob(dim, pos, types, CFG.SEARCH_RADIUS, y0, y1, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && !lavaAround(rt, q));
+                const radius = building ? CFG.DIRT_RADIUS : CFG.SEARCH_RADIUS;
+                // building blocks: strip the top couple of layers around it instead of digging a pit
+                const floorY = building && g.baseY !== undefined ? g.baseY - 2 : -999;
+                g.scan = new ScanJob(dim, pos, types, radius, Math.max(y0, floorY), y1, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && !lavaAround(rt, q) && (!building || notUnderMe(rt, q)));
             }
-            if (!g.scan.step(16))
+            if (!g.scan.step(4))
                 return;
             g.cands = g.scan.results.slice(0, 24);
             g.scan = undefined;
+            if (g.cands.length === 0 && res === "dirt" && !g.alt) {
+                g.alt = true; // look for stone and the like instead, right away
+                return;
+            }
             if (g.cands.length === 0) {
                 g.tries++;
                 g.phase = g.tries >= CFG.EXPLORE_TRIES ? "cheat" : "explore";
@@ -551,7 +698,7 @@ export function gatherTick(rt, res, count, p) {
                 return;
             }
             g.got++;
-            const more = connected(rt, tg, types);
+            const more = connected(rt, tg, types, building);
             if (more) {
                 g.target = more;
                 const f = feetCell(rt.e.location);
@@ -580,6 +727,14 @@ export function gatherTick(rt, res, count, p) {
             return;
         }
         case "cheat": {
+            if (optional) {
+                // nice to have, not needed: forget about it
+                if (rt.s.run)
+                    rt.s.run.skipGapple = true;
+                rt.gather = undefined;
+                dlog(`${rt.s.name} couldn't find ${res} — skipping it`);
+                return;
+            }
             // Nothing within reach of the player's area: dig into the nearest wall and "find" some.
             if (!g.target)
                 g.target = adjacentSolid(rt);
@@ -640,7 +795,7 @@ export function fillTick(rt, p) {
                 // look well above too: it is often underground when it wants water
                 g.scan = new ScanJob(dim, pos, ["minecraft:water"], CFG.SEARCH_RADIUS, Math.floor(pos.y) - 16, Math.floor(pos.y) + 48, (q) => !black.has(ckey(q)) && nearPlayer(rt, p, q) && isSource(rt, q));
             }
-            if (!g.scan.step(16))
+            if (!g.scan.step(4))
                 return;
             g.cands = g.scan.results.slice(0, 12);
             g.scan = undefined;
@@ -702,10 +857,47 @@ export function fillTick(rt, p) {
     }
 }
 // ---------------------------------------------------------------- dispatcher
+/**
+ * One tick of gearing up with the given planner: picks up its table/furnace when done with them,
+ * then does the next step. Returns false when there's nothing left to make.
+ */
+export function workStep(rt, p, planner) {
+    if (rt.seq) {
+        seqTick(rt);
+        return true;
+    }
+    const s = rt.s;
+    const tableNear = stationNear(rt, "table");
+    const furnaceNear = stationNear(rt, "furnace");
+    const plan = planner(s, tableNear, furnaceNear, now(), rt.restockUntil > now());
+    rt.planLabel = planLabel(plan);
+    if (tableNear && !usesTable(plan)) {
+        startPickup(rt, "table");
+        if (rt.seq)
+            seqTick(rt);
+        return true;
+    }
+    if (furnaceNear && !usesFurnace(plan)) {
+        startPickup(rt, "furnace");
+        if (rt.seq)
+            seqTick(rt);
+        return true;
+    }
+    if (plan.t === "done")
+        return false;
+    if (plan.t !== "gather")
+        rt.gather = undefined;
+    if (plan.t !== "fill_bucket")
+        rt.fill = undefined;
+    workTick(rt, plan, p);
+    if (rt.seq)
+        seqTick(rt);
+    return true;
+}
 export function workTick(rt, plan, p) {
     switch (plan.t) {
         case "gather":
-            gatherTick(rt, plan.res, plan.count, p);
+            gatherTick(rt, plan.res, plan.count, p, plan.optional);
             return;
         case "craft_planks":
             craftPlanks(rt, plan.logs);
@@ -729,7 +921,10 @@ export function workTick(rt, plan, p) {
             craftFurnace(rt);
             return;
         case "smelt":
-            smelt(rt, plan.count);
+            smelt(rt, plan.count, plan.input, plan.output, plan.fuel);
+            return;
+        case "craft_item":
+            craftItem(rt, plan);
             return;
         case "fill_bucket":
             fillTick(rt, p);

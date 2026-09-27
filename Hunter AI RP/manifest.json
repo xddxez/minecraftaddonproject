@@ -1,17 +1,29 @@
 {
   "format_version": 2,
   "header": {
-    "name": "Hunter AI §7(Resources)",
-    "description": "Model, animations and spawn egg for the Hunter.",
+    "name": "Hunter AI \u00a77(Resources)",
+    "description": "Models, animations, spawn eggs and the goal book for the Hunter and the Speedrunner.",
     "uuid": "ae6861a5-8ee0-4fcc-81c8-a6f06aebd931",
-    "version": [1, 1, 0],
-    "min_engine_version": [1, 21, 80]
+    "version": [
+      1,
+      2,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      80
+    ]
   },
   "modules": [
     {
       "type": "resources",
       "uuid": "9be662f5-f6b0-45ae-9ef8-c894aa55a169",
-      "version": [1, 1, 0]
+      "version": [
+        1,
+        2,
+        0
+      ]
     }
   ]
 }

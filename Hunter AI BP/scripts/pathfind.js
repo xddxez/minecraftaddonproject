@@ -1,4 +1,4 @@
-import { AIR, HAZARD, LAVA_SET, PASS, SOLID, WATER, breakTicks, classify, standable } from "./blocks.js";
+import { AIR, HARD, HAZARD, LAVA_SET, PASS, SOLID, WATER, breakTicks, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
 // Move kinds
 export const WALK = 0;
@@ -16,15 +16,14 @@ export function goalNear(p, r, dyMin = -1, dyMax = 1) {
         return dy < dyMin ? dyMin - dy : dy > dyMax ? dy - dyMax : 0;
     };
     return {
-        target: { x: p.x, y: p.y, z: p.z },
         test: (x, y, z) => vd(y) === 0 && Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) <= r,
         h: (x, y, z) => Math.max(0, Math.hypot(x + 0.5 - p.x, z + 0.5 - p.z) - r) + vd(y) * 1.2,
+        target: { x: p.x, y: ty, z: p.z },
     };
 }
 /** Stand where the block b can be mined (next to it, or it is just below / above within reach). */
 export function goalMine(b) {
     return {
-        target: { x: b.x + 0.5, y: b.y, z: b.z + 0.5 },
         test: (x, y, z) => {
             const dx = b.x - x;
             const dz = b.z - z;
@@ -38,13 +37,29 @@ export function goalMine(b) {
             const dy = b.y - y;
             return dh + (dy < -1 ? -1 - dy : dy > 3 ? dy - 3 : 0) * 1.2;
         },
+        target: { x: b.x + 0.5, y: b.y, z: b.z + 0.5 },
     };
 }
-/** Get at least d blocks (horizontal) away from a point. */
-export function goalFar(from, d) {
+/** Get at least d blocks (horizontal) away from a point (on dry land if `dry`). */
+export function goalFar(from, d, dry = false) {
     return {
         test: (x, _y, z) => Math.hypot(x + 0.5 - from.x, z + 0.5 - from.z) >= d,
         h: (x, _y, z) => Math.max(0, d - Math.hypot(x + 0.5 - from.x, z + 0.5 - from.z)),
+        dry,
+    };
+}
+/** Get at least `d` blocks away (horizontally) from every one of several points (on dry land if `dry`). */
+export function goalAway(points, dry = false) {
+    const short = (x, z) => {
+        let s = 0;
+        for (const q of points)
+            s += Math.max(0, q.d - Math.hypot(x + 0.5 - q.at.x, z + 0.5 - q.at.z));
+        return s;
+    };
+    return {
+        test: (x, _y, z) => short(x, z) === 0,
+        h: (x, _y, z) => short(x, z),
+        dry,
     };
 }
 /** Cached block reads for one search. */
@@ -76,6 +91,51 @@ export class BlockView {
         return classify(this.id(x, y, z));
     }
 }
+/**
+ * How expensive is the straight line from a to b? Samples the cells a 2-high body would have to
+ * pass through. Used to scale the heuristic: underground the search then heads straight through
+ * the rock instead of flooding every nearby cell (that was what made it slow to dig to a player).
+ */
+export function terrainCost(dim, a, b, tools) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dy, dz);
+    const n = Math.max(1, Math.min(24, Math.floor(len)));
+    let sum = 0;
+    let cnt = 0;
+    const seen = new Set();
+    for (let i = 1; i <= n; i++) {
+        const k = i / (n + 1);
+        const x = Math.floor(a.x + dx * k);
+        const y = Math.floor(a.y + dy * k);
+        const z = Math.floor(a.z + dz * k);
+        const key = x + "," + y + "," + z;
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        cnt++;
+        let step = 1;
+        for (const yy of [y, y + 1]) {
+            let id = "";
+            try {
+                id = dim.getBlock({ x, y: yy, z })?.typeId ?? "";
+            }
+            catch {
+                id = "";
+            }
+            const c = classify(id);
+            if (c === SOLID)
+                step += 1 + Math.min(12, breakTicks(id, tools) / 4.5);
+            else if (c === HAZARD || c === HARD)
+                step += 2; // has to go around
+            else if (c === WATER)
+                step += 0.3;
+        }
+        sum += step;
+    }
+    return cnt > 0 ? sum / cnt : 1;
+}
 const INF = Number.POSITIVE_INFINITY;
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /**
@@ -99,10 +159,11 @@ export class PathJob {
         this.start = { x: start.x, y: start.y, z: start.z };
         this.view = new BlockView(dim, start.x, start.y, start.z);
         this.maxNodes = opts.maxNodes ?? CFG.ASTAR_MAX_NODES;
+        this.hw = Math.max(1, (opts.weight ?? 1) * (opts.hScale ?? 1));
         this.startKey = this.key(start.x, start.y, start.z);
         this.startH = goal.h(start.x, start.y, start.z);
         this.gScore.set(this.startKey, 0);
-        this.heapPush({ k: this.startKey, x: start.x, y: start.y, z: start.z, g: 0, f: this.startH, used: 0 });
+        this.heapPush({ k: this.startKey, x: start.x, y: start.y, z: start.z, g: 0, f: this.startH * this.hw, used: 0 });
     }
     key(x, y, z) {
         return ((x - this.start.x + 1024) * 2048 + (y - this.start.y + 1024)) * 2048 + (z - this.start.z + 1024);
@@ -115,13 +176,14 @@ export class PathJob {
         return { x, y, z };
     }
     /** Run up to `budget` node expansions. Returns true when finished. */
-    step(budget, maxMs = 3) {
+    step(budget, maxMs = CFG.ASTAR_MS) {
         if (this.done)
             return true;
         const t0 = Date.now();
         let cnt = 0;
         while (budget-- > 0) {
-            if ((++cnt & 15) === 0 && Date.now() - t0 > maxMs)
+            // check the clock often: in the real game every uncached block read costs real time
+            if ((++cnt & 3) === 0 && Date.now() - t0 > maxMs)
                 return false;
             const n = this.heapPop();
             if (!n) {
@@ -133,7 +195,7 @@ export class PathJob {
             if (n.g > (this.gScore.get(n.k) ?? INF))
                 continue;
             this.closed.add(n.k);
-            if (this.goal.test(n.x, n.y, n.z)) {
+            if (this.goal.test(n.x, n.y, n.z) && (!this.goal.dry || this.dryAt(n.x, n.y, n.z))) {
                 this.finish(true, n.k);
                 return true;
             }
@@ -172,6 +234,10 @@ export class PathJob {
         steps.reverse();
         this.path = steps;
     }
+    dryAt(x, y, z) {
+        const c = this.view.cls(x, y, z);
+        return (c === AIR || c === PASS) && standable(this.view.cls(x, y - 1, z));
+    }
     lavaNear(x, y, z) {
         const v = this.view;
         return (LAVA_SET.has(v.id(x, y + 1, z)) ||
@@ -187,7 +253,7 @@ export class PathJob {
         if (c === AIR || c === PASS)
             return 0;
         if (c === WATER)
-            return 0.3;
+            return this.goal.dry ? 2 : 0.3;
         if (c !== SOLID || !this.opts.canDig)
             return INF;
         if (this.lavaNear(x, y, z))
@@ -204,7 +270,8 @@ export class PathJob {
         this.gScore.set(k, g);
         this.parent.set(k, parentKey);
         this.kindOf.set(k, kind);
-        this.heapPush({ k, x, y, z, g, f: g + this.goal.h(x, y, z), used });
+        // tiny bias toward deeper nodes breaks ties in favour of finishing the current line
+        this.heapPush({ k, x, y, z, g, f: g + this.goal.h(x, y, z) * this.hw - g * 1e-4, used });
     }
     expand(n) {
         const v = this.view;
@@ -228,7 +295,7 @@ export class PathJob {
                 else if (fc === HAZARD) {
                     // bridge over lava / fire by covering it
                     if (canPlace && (LAVA_SET.has(floorId) || floorId === "minecraft:fire" || floorId === "minecraft:soul_fire")) {
-                        this.push(nx, y, nz, g + 6 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
                 else {
@@ -252,7 +319,7 @@ export class PathJob {
                     }
                     // or bridge across it
                     if (canPlace && (fc === AIR || fc === PASS || fc === WATER)) {
-                        this.push(nx, y, nz, g + 6 + cF + cH, BRIDGE, used + 1, n.k);
+                        this.push(nx, y, nz, g + 4 + cF + cH, BRIDGE, used + 1, n.k);
                     }
                 }
             }
@@ -290,7 +357,7 @@ export class PathJob {
         if (canPlace && standable(floorC) && (hereC === AIR || hereC === PASS) && headroom < INF) {
             const jumpRoom = this.enterCost(x, y + 3, z);
             if (jumpRoom < INF)
-                this.push(x, y + 1, z, g + 4 + headroom + jumpRoom, PILLAR, used + 1, n.k);
+                this.push(x, y + 1, z, g + 2.5 + headroom + jumpRoom, PILLAR, used + 1, n.k);
         }
         // swim up / down
         if (hereC === WATER) {

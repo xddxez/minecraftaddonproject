@@ -1,5 +1,5 @@
 import { system } from "@minecraft/server";
-import { AIR, HARD, HAZARD, PASS, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, isPlaceableBlock, placeSound, replaceable, toolFor, } from "./blocks.js";
+import { AIR, HARD, HAZARD, PASS, SOLID, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, placeSound, replaceable, toolFor, } from "./blocks.js";
 import { armorItem, toolItem } from "./items.js";
 import { collect, invAdd, takeBuildingBlock } from "./session.js";
 import { blockIdAt, center, ckey, face, now, run, sound } from "./util.js";
@@ -55,6 +55,51 @@ export function waterPush(e, vx, vz, wantY) {
         else if (vy < 0)
             vy = 0;
         e.applyImpulse({ x: vx - v.x, y: vy - v.y, z: vz - v.z });
+    }
+    catch {
+        /* ignore */
+    }
+}
+/**
+ * Run straight away from a point for a moment (used while a proper escape path is still being
+ * worked out, so it never just stands there next to a golem). Only steps somewhere safe.
+ */
+export function runAway(rt, from, speed) {
+    const e = rt.e;
+    const l = e.location;
+    let dx = l.x - from.x;
+    let dz = l.z - from.z;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len;
+    dz /= len;
+    const dim = e.dimension;
+    const nx = Math.floor(l.x + dx * 0.9);
+    const nz = Math.floor(l.z + dz * 0.9);
+    const fy = Math.floor(l.y + 0.5);
+    const at = (y) => classify(blockIdAt(dim, { x: nx, y, z: nz }));
+    const open = (c) => c === AIR || c === PASS;
+    const floor = at(fy - 1);
+    if (open(at(fy)) && open(at(fy + 1)) && (floor === SOLID || floor === HARD || floor === WATER)) {
+        setVelH(e, dx * speed, dz * speed);
+    }
+    else if ((at(fy) === SOLID || at(fy) === HARD) && open(at(fy + 1)) && open(at(fy + 2))) {
+        setVelH(e, dx * speed, dz * speed);
+        let grounded = false;
+        try {
+            grounded = e.isOnGround;
+        }
+        catch {
+            grounded = false;
+        }
+        if (grounded)
+            jump(e);
+    }
+    else {
+        holdStill(rt);
+        return;
+    }
+    try {
+        e.setRotation({ x: 0, y: (Math.atan2(-dx, dz) * 180) / Math.PI });
     }
     catch {
         /* ignore */
@@ -171,11 +216,8 @@ export function handToolFor(g, blockId) {
     return "";
 }
 // ---------------------------------------------------------------- mining & placing
-/**
- * Mine a block with a vanilla-like break time. Call every tick until it returns "done".
- * own = a block the hunter placed itself: it always gets that block back (no tool needed).
- */
-export function mineTick(rt, pos, own = false) {
+/** Mine a block with a vanilla-like break time. Call every tick until it returns "done". */
+export function mineTick(rt, pos) {
     const dim = rt.e.dimension;
     const id = blockIdAt(dim, pos);
     const c = classify(id);
@@ -205,16 +247,46 @@ export function mineTick(rt, pos, own = false) {
     if (m.left > 0)
         return "working";
     rt.mining = undefined;
-    breakBlock(rt, pos, id, own);
+    rt.lastDigAt = now();
+    breakBlock(rt, pos, id);
     return "done";
 }
+/** Blocks broken in the last few ticks: their drops are already in the bag (don't pick them up twice). */
+const freshBreaks = [];
+export function isFreshDrop(dimId, at, itemId) {
+    const t = now();
+    while (freshBreaks.length > 0 && t - freshBreaks[0].t > 4)
+        freshBreaks.shift();
+    for (const b of freshBreaks) {
+        if (b.dim === dimId && Math.abs(b.c.x - at.x) <= 1.6 && Math.abs(b.c.y - at.y) <= 1.6 && Math.abs(b.c.z - at.z) <= 1.6 &&
+            isOwnDrop(b.bid, itemId))
+            return true;
+    }
+    return false;
+}
 /** Break a block like a player would (particles + sound) and keep what it drops. */
-export function breakBlock(rt, pos, id, own = false) {
+export function breakBlock(rt, pos, id) {
     const dim = rt.e.dimension;
     const bid = id ?? blockIdAt(dim, pos);
     if (!bid)
         return;
-    const drop = own && isPlaceableBlock(bid) ? bid : dropFor(bid, rt.s.gear.pickaxe);
+    let drop = dropFor(bid, rt.s.gear.pickaxe);
+    if (rt.s.kind === "runner") {
+        // what a player digging for these is after
+        if (bid === "minecraft:gravel")
+            drop = Math.random() < 0.4 ? "minecraft:flint" : undefined;
+        else if (bid === "minecraft:oak_leaves" || bid === "minecraft:dark_oak_leaves")
+            drop = Math.random() < 0.15 ? "minecraft:apple" : undefined;
+    }
+    const c = center(pos);
+    // items already lying here aren't from this block (a player's dropped stuff): leave those alone
+    let before;
+    try {
+        before = new Set(dim.getEntities({ type: "minecraft:item", location: c, maxDistance: 1.8 }).map((it) => it.id));
+    }
+    catch {
+        before = undefined;
+    }
     if (!run(dim, `setblock ${pos.x} ${pos.y} ${pos.z} air destroy`)) {
         try {
             dim.getBlock(pos)?.setType("minecraft:air");
@@ -225,11 +297,13 @@ export function breakBlock(rt, pos, id, own = false) {
     }
     if (drop)
         collect(rt.s, drop);
-    const c = center(pos);
+    freshBreaks.push({ dim: dim.id, c, bid, t: now() });
     // The hunter "picks up" the drop: remove the item entity the break just spawned.
     system.runTimeout(() => {
         try {
             for (const it of dim.getEntities({ type: "minecraft:item", location: c, maxDistance: 1.6 })) {
+                if (before?.has(it.id))
+                    continue;
                 const stack = it.getComponent("minecraft:item")?.itemStack;
                 if (stack && isOwnDrop(bid, stack.typeId))
                     it.remove();

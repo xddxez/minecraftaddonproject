@@ -218,24 +218,26 @@ export function harvestTier(id) {
         return 2;
     return toolFor(id) === "pickaxe" ? 1 : 0;
 }
-const TOOL_SPEED = [1, 2, 4, 6, 8];
+const TOOL_SPEED = [1, 2, 4, 6, 8, 9];
 /** How long (ticks) it takes to break a block with the given tools — mirrors vanilla break times. */
 export function breakTicks(id, tools) {
     const h = hardness(id);
     if (h <= 0)
         return 2;
+    if (bare(id) === "web")
+        return 8; // cut with a sword
     const tool = toolFor(id);
     const tier = tool ? tools[tool] : 0;
     const speed = tier > 0 ? TOOL_SPEED[tier] : 1;
     const need = harvestTier(id);
     const ok = need === 0 || (tool === "pickaxe" && tools.pickaxe >= need);
-    const seconds = (h * (ok ? 1.5 : 5)) / speed;
+    const seconds = (h * (ok ? 1.5 : 5)) / speed / CFG.MINE_SPEED;
     return Math.max(2, Math.min(CFG.MAX_BREAK_TICKS, Math.round(seconds * 20)));
 }
 // ---------------------------------------------------------------- drops
 const KEEP_SELF = setOf([
     "cobblestone", "cobbled_deepslate", "blackstone", "netherrack", "end_stone", "granite", "diorite", "andesite",
-    "tuff", "calcite", "basalt", "mossy_cobblestone", "crafting_table", "furnace",
+    "tuff", "calcite", "basalt", "mossy_cobblestone", "crafting_table", "furnace", "obsidian", "soul_sand",
 ]);
 /** What the hunter collects when it breaks this block (undefined = nothing useful). */
 export function dropFor(id, pickTier) {
@@ -264,17 +266,19 @@ export function dropFor(id, pickTier) {
         case "deepslate_diamond_ore": return M("diamond");
         case "coal_ore":
         case "deepslate_coal_ore": return M("coal");
+        case "gold_ore":
+        case "deepslate_gold_ore": return M("raw_gold");
+        case "nether_gold_ore": return M("gold_nugget");
+        case "web": return M("string");
         case "lit_furnace": return M("furnace");
     }
-    if (KEEP_SELF.has(id))
-        return id;
-    // any other full block (bricks, sandstone, planks, wool, concrete...) drops itself: more to build with
-    return isPlaceableBlock(id) ? id : undefined;
+    return KEEP_SELF.has(id) ? id : undefined;
 }
 const COMMON_DROPS = setOf([
     "cobblestone", "cobbled_deepslate", "dirt", "raw_iron", "diamond", "coal", "flint", "stick", "apple",
     "wheat_seeds", "raw_copper", "raw_gold", "redstone", "lapis_lazuli", "emerald", "quartz", "gold_nugget",
-    "clay_ball", "snowball", "glowstone_dust", "amethyst_shard", "netherrack", "blackstone", "end_stone",
+    "clay_ball", "snowball", "glowstone_dust", "amethyst_shard", "netherrack", "blackstone", "end_stone", "gravel",
+    "string", "obsidian", "soul_sand",
 ]);
 const CONTAINERS = setOf([
     "chest", "trapped_chest", "barrel", "furnace", "lit_furnace", "blast_furnace", "lit_blast_furnace", "smoker",
@@ -318,7 +322,18 @@ export const BUILD_GATHER_BLOCKS = [
     "blackstone", "basalt",
 ].map(M);
 export const IRON_BLOCKS = ["iron_ore", "deepslate_iron_ore"].map(M);
+/** Quick to dig with a shovel: the hunter's favourite building material. */
+export const DIRT_BLOCKS = ["dirt", "grass_block", "coarse_dirt", "podzol", "rooted_dirt", "mycelium", "dirt_path"].map(M);
 export const DIAMOND_BLOCKS = ["diamond_ore", "deepslate_diamond_ore"].map(M);
+export const COAL_BLOCKS = ["coal_ore", "deepslate_coal_ore"].map(M);
+export const GOLD_BLOCKS = ["gold_ore", "deepslate_gold_ore"].map(M);
+export const GRAVEL_BLOCKS = ["gravel"].map(M);
+export const WEB_BLOCKS = ["web"].map(M);
+/** Leaves that can drop apples. */
+export const APPLE_LEAVES = ["oak_leaves", "dark_oak_leaves"].map(M);
+export const SOUL_SAND_BLOCKS = ["soul_sand"].map(M);
+export const FORTRESS_BLOCKS = ["nether_brick", "nether_brick_fence", "nether_brick_stairs"].map(M);
+export const CHEST_BLOCKS = ["chest", "barrel", "trapped_chest"].map(M);
 /** Items that count as stone for stone tools and furnaces (same as vanilla). */
 export const STONE_MATERIALS = ["cobblestone", "cobbled_deepslate", "blackstone"].map(M);
 /** Items the hunter will place for pillars, bridges and walls, cheapest first. */
@@ -327,49 +342,8 @@ export const BUILDING_ITEMS = [
     "mossy_cobblestone", "cobbled_deepslate", "blackstone", "cobblestone",
 ].map(M);
 const BUILDING_SET = new Set(BUILDING_ITEMS);
-/** Blocks it never builds with: falling, melting, decaying, useful or valuable ones. */
-const NO_BUILD_SET = setOf([
-    "crafting_table", "furnace", "lit_furnace", "blast_furnace", "smoker", "chest", "trapped_chest", "barrel",
-    "ender_chest", "tnt", "anvil", "enchanting_table", "bookshelf", "chiseled_bookshelf", "lectern", "beacon",
-    "mob_spawner", "trial_spawner", "vault", "sand", "red_sand", "gravel", "suspicious_sand", "suspicious_gravel",
-    "ice", "frosted_ice", "snow", "powder_snow", "farmland", "dirt_path", "grass_path", "scaffolding", "slime",
-    "honey_block", "sponge", "wet_sponge", "obsidian", "crying_obsidian", "ancient_debris", "respawn_anchor",
-    "iron_block", "gold_block", "diamond_block", "emerald_block", "netherite_block", "lapis_block",
-    "redstone_block", "raw_iron_block", "raw_gold_block", "raw_copper_block", "coal_block", "budding_amethyst",
-    "reinforced_deepslate", "cake", "target", "note_block", "noteblock", "jukebox", "dispenser", "dropper",
-    "hopper", "observer", "piston", "sticky_piston", "crafter", "beehive", "bee_nest", "glowstone",
-    "sea_lantern", "melon_block", "pumpkin", "carved_pumpkin", "lit_pumpkin", "hay_block", "clay", "web", "cobweb",
-]);
-/** Shapes that aren't full blocks (can't be stood on reliably or pillared with). */
-const PARTIAL_RE = /(_slab|_stairs|_wall|_fence|_fence_gate|_door|_trapdoor|_pane|_button|_pressure_plate|_sign|_bed|_carpet|_leaves|_ore|_concrete_powder|shulker_box|_head|_skull|_candle|_lantern|_chain|_bars|_rod|_torch|_rail|_banner|glass)$/;
-const placeCache = new Map();
-/** Any full solid block item it could put down as a building block (dirt, stone, planks, bricks, wool...). */
-export function isPlaceableBlock(id) {
-    let ok = placeCache.get(id);
-    if (ok !== undefined)
-        return ok;
-    ok = BUILDING_SET.has(id);
-    if (!ok && !NO_BUILD_SET.has(id) && classify(id) === SOLID) {
-        const n = bare(id);
-        ok = !PARTIAL_RE.test(n) && !n.includes("glass") && n !== "leaves" && n !== "leaves2";
-        if (ok) {
-            try {
-                ok = BlockTypes.get(id) !== undefined;
-            }
-            catch {
-                ok = false;
-            }
-        }
-    }
-    placeCache.set(id, ok);
-    return ok;
-}
-export function isWoodItem(id) {
-    return isLog(id) || bare(id).endsWith("_planks");
-}
-/** Counts toward the building stockpile cap. */
 export function isBuildingItem(id) {
-    return isPlaceableBlock(id);
+    return BUILDING_SET.has(id);
 }
 /** Drop block ids the running game doesn't know (keeps scans from throwing on older versions). */
 export function knownBlockTypes(ids) {

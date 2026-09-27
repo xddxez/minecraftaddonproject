@@ -1,0 +1,9 @@
+{
+  "resource_pack_name": "hunter_ai",
+  "texture_name": "atlas.items",
+  "texture_data": {
+    "hunter_goal_book": {
+      "textures": "textures/items/hunter_goal_book"
+    }
+  }
+}

@@ -47,16 +47,24 @@ function batchNeed(s, mat, cap) {
     return sum;
 }
 /** Decide the next small step toward the next piece of gear. */
-export function nextPlan(s, tableNear, furnaceNear, t) {
+export function nextPlan(s, tableNear, furnaceNear, t, restock = false) {
+    // Building blocks for pillars, bridges and hiding: once it has a shovel it digs a big pile of
+    // dirt (and tops it up whenever it runs low).
+    const blocks = buildingCount(s);
+    if (blocks >= CFG.STOCKPILE_TARGET)
+        s.stocking = false;
+    else if (blocks < CFG.STOCKPILE_MIN && (s.gear.shovel >= 1 || restock))
+        s.stocking = true;
+    if (restock)
+        return { t: "gather", res: "dirt", count: Math.max(8, CFG.STOCKPILE_TARGET - blocks) };
     const goal = firstGoal(s, t);
+    if (goal && goal.kind === "fill")
+        return { t: "fill_bucket" };
+    if (s.stocking && !tableNear && !furnaceNear) {
+        return { t: "gather", res: "dirt", count: CFG.STOCKPILE_TARGET - blocks };
+    }
     if (!goal)
         return { t: "done" };
-    if (goal.kind === "fill")
-        return { t: "fill_bucket" };
-    // keep building blocks around for pillars, bridges and shelters
-    if (!tableNear && !furnaceNear && s.gear.pickaxe >= 1 && buildingCount(s) < CFG.STOCKPILE_MIN) {
-        return { t: "gather", res: "building", count: CFG.STOCKPILE_TARGET - buildingCount(s) };
-    }
     const r = recipe(goal);
     const haveTable = tableNear || inv(s, TABLE) > 0;
     // sticks and planks come from logs
@@ -115,7 +123,7 @@ export function nextPlan(s, tableNear, furnaceNear, t) {
     return { t: "craft_goal", goal };
 }
 export function usesTable(p) {
-    return p.t === "craft_goal" || p.t === "craft_furnace";
+    return p.t === "craft_goal" || p.t === "craft_furnace" || (p.t === "craft_item" && p.table);
 }
 export function usesFurnace(p) {
     return p.t === "smelt";
@@ -141,7 +149,9 @@ export function planLabel(p) {
         case "place_furnace":
             return "placing furnace";
         case "smelt":
-            return `smelting ${p.count} iron`;
+            return `smelting ${p.count} ${(p.input ?? RAW_IRON).includes("gold") ? "gold" : "iron"}`;
+        case "craft_item":
+            return p.label;
         case "fill_bucket":
             return "filling bucket";
     }

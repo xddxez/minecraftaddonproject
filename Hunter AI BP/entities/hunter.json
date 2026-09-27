@@ -14,6 +14,18 @@
         "hunter:mlg": {
           "type": "bool",
           "default": false
+        },
+        "hunter:golem_alert": {
+          "type": "bool",
+          "default": false
+        },
+        "hunter:frozen": {
+          "type": "bool",
+          "default": false
+        },
+        "hunter:blastproof": {
+          "type": "bool",
+          "default": false
         }
       }
     },
@@ -31,8 +43,16 @@
             {
               "filters": {
                 "all_of": [
-                  { "test": "is_family", "subject": "other", "value": "player" },
-                  { "test": "has_tag", "subject": "other", "value": "hunter_target" }
+                  {
+                    "test": "is_family",
+                    "subject": "other",
+                    "value": "player"
+                  },
+                  {
+                    "test": "has_tag",
+                    "subject": "other",
+                    "value": "hunter_target"
+                  }
                 ]
               },
               "max_dist": 32
@@ -60,7 +80,13 @@
     },
     "components": {
       "minecraft:type_family": {
-        "family": ["hunter", "zombie", "undead", "monster", "mob"]
+        "family": [
+          "hunter",
+          "zombie",
+          "undead",
+          "monster",
+          "mob"
+        ]
       },
       "minecraft:collision_box": {
         "width": 0.6,
@@ -120,12 +146,30 @@
       "minecraft:equipment": {
         "table": "loot_tables/entities/hunter_equipment.json",
         "slot_drop_chance": [
-          { "slot": "slot.weapon.mainhand", "drop_chance": 0.0 },
-          { "slot": "slot.weapon.offhand", "drop_chance": 0.0 },
-          { "slot": "slot.armor.head", "drop_chance": 0.0 },
-          { "slot": "slot.armor.chest", "drop_chance": 0.0 },
-          { "slot": "slot.armor.legs", "drop_chance": 0.0 },
-          { "slot": "slot.armor.feet", "drop_chance": 0.0 }
+          {
+            "slot": "slot.weapon.mainhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.weapon.offhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.head",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.chest",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.legs",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.feet",
+            "drop_chance": 0.0
+          }
         ]
       },
       "minecraft:loot": {
@@ -139,17 +183,52 @@
           {
             "cause": "lava",
             "damage_per_tick": 4,
-            "filters": { "test": "in_lava" }
+            "filters": {
+              "test": "in_lava"
+            }
           }
         ]
       },
       "minecraft:damage_sensor": {
         "triggers": [
           {
+            "cause": "all",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:frozen"
+              }
+            }
+          },
+          {
+            "cause": "block_explosion",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blastproof"
+              }
+            }
+          },
+          {
+            "cause": "entity_explosion",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blastproof"
+              }
+            }
+          },
+          {
             "cause": "fall",
             "deals_damage": "no",
             "on_damage": {
-              "filters": { "test": "bool_property", "domain": "hunter:mlg" }
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:mlg"
+              }
             }
           },
           {
@@ -160,31 +239,90 @@
             "cause": "entity_attack",
             "deals_damage": "no",
             "on_damage": {
-              "filters": { "test": "bool_property", "domain": "hunter:blocking" }
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blocking"
+              }
             }
           },
           {
             "cause": "projectile",
             "deals_damage": "no",
             "on_damage": {
-              "filters": { "test": "bool_property", "domain": "hunter:blocking" }
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blocking"
+              }
             }
           }
         ]
       },
-      "minecraft:conditional_bandwidth_optimization": {}
+      "minecraft:conditional_bandwidth_optimization": {},
+      "minecraft:entity_sensor": {
+        "relative_range": false,
+        "subsensors": [
+          {
+            "range": [
+              16,
+              8
+            ],
+            "minimum_count": 1,
+            "cooldown": 0.25,
+            "event_filters": {
+              "all_of": [
+                {
+                  "test": "is_family",
+                  "subject": "other",
+                  "value": "irongolem"
+                },
+                {
+                  "test": "has_target",
+                  "subject": "other",
+                  "value": true
+                }
+              ]
+            },
+            "event": "hunter:golem_alert"
+          }
+        ]
+      }
     },
     "events": {
       "minecraft:entity_spawned": {
-        "add": { "component_groups": ["hunter:ai_scripted"] }
+        "add": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        }
       },
       "hunter:ai_melee": {
-        "remove": { "component_groups": ["hunter:ai_scripted"] },
-        "add": { "component_groups": ["hunter:ai_melee"] }
+        "remove": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:ai_melee"
+          ]
+        }
       },
       "hunter:ai_scripted": {
-        "remove": { "component_groups": ["hunter:ai_melee"] },
-        "add": { "component_groups": ["hunter:ai_scripted"] }
+        "remove": {
+          "component_groups": [
+            "hunter:ai_melee"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        }
+      },
+      "hunter:golem_alert": {
+        "set_property": {
+          "hunter:golem_alert": true
+        }
       }
     }
   }

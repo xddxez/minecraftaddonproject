@@ -1,0 +1,361 @@
+{
+  "format_version": "1.21.50",
+  "minecraft:entity": {
+    "description": {
+      "identifier": "hunter:speedrunner",
+      "is_spawnable": true,
+      "is_summonable": true,
+      "properties": {
+        "hunter:blocking": {
+          "type": "bool",
+          "default": false,
+          "client_sync": true
+        },
+        "hunter:mlg": {
+          "type": "bool",
+          "default": false
+        },
+        "hunter:golem_alert": {
+          "type": "bool",
+          "default": false
+        },
+        "hunter:frozen": {
+          "type": "bool",
+          "default": false
+        },
+        "hunter:blastproof": {
+          "type": "bool",
+          "default": false
+        }
+      }
+    },
+    "component_groups": {
+      "hunter:ai_melee": {
+        "minecraft:mark_variant": {
+          "value": 1
+        },
+        "minecraft:behavior.nearest_attackable_target": {
+          "priority": 1,
+          "reselect_targets": true,
+          "must_see": false,
+          "within_radius": 32,
+          "entity_types": [
+            {
+              "filters": {
+                "all_of": [
+                  {
+                    "test": "is_family",
+                    "subject": "other",
+                    "value": "player"
+                  },
+                  {
+                    "test": "has_tag",
+                    "subject": "other",
+                    "value": "sr_target"
+                  }
+                ]
+              },
+              "max_dist": 32
+            }
+          ]
+        },
+        "minecraft:behavior.melee_box_attack": {
+          "priority": 2,
+          "speed_multiplier": 1.2,
+          "track_target": true,
+          "horizontal_reach": 2.2,
+          "cooldown_time": 0.75,
+          "require_complete_path": false
+        },
+        "minecraft:behavior.look_at_player": {
+          "priority": 8,
+          "look_distance": 8
+        }
+      },
+      "hunter:ai_scripted": {
+        "minecraft:mark_variant": {
+          "value": 0
+        }
+      },
+      "hunter:skin_steve": {
+        "minecraft:variant": {
+          "value": 0
+        }
+      },
+      "hunter:skin_alex": {
+        "minecraft:variant": {
+          "value": 1
+        }
+      }
+    },
+    "components": {
+      "minecraft:type_family": {
+        "family": [
+          "speedrunner",
+          "player_like",
+          "mob"
+        ]
+      },
+      "minecraft:collision_box": {
+        "width": 0.6,
+        "height": 1.8
+      },
+      "minecraft:health": {
+        "value": 20,
+        "max": 20
+      },
+      "minecraft:attack": {
+        "damage": 1
+      },
+      "minecraft:movement": {
+        "value": 0.3
+      },
+      "minecraft:underwater_movement": {
+        "value": 0.15
+      },
+      "minecraft:movement.basic": {},
+      "minecraft:jump.static": {},
+      "minecraft:can_climb": {},
+      "minecraft:navigation.walk": {
+        "can_path_over_water": true,
+        "can_pass_doors": true,
+        "can_open_doors": true,
+        "can_break_doors": true,
+        "avoid_damage_blocks": true,
+        "avoid_water": false,
+        "can_walk": true,
+        "can_swim": true,
+        "is_amphibious": true
+      },
+      "minecraft:behavior.float": {
+        "priority": 0
+      },
+      "minecraft:breathable": {
+        "total_supply": 15,
+        "suffocate_time": 0,
+        "breathes_air": true,
+        "breathes_water": true
+      },
+      "minecraft:physics": {},
+      "minecraft:pushable": {
+        "is_pushable": true,
+        "is_pushable_by_piston": true
+      },
+      "minecraft:nameable": {
+        "always_show": true,
+        "allow_name_tag_renaming": false
+      },
+      "minecraft:persistent": {},
+      "minecraft:is_hidden_when_invisible": {},
+      "minecraft:follow_range": {
+        "value": 48,
+        "max": 64
+      },
+      "minecraft:equipment": {
+        "table": "loot_tables/entities/hunter_equipment.json",
+        "slot_drop_chance": [
+          {
+            "slot": "slot.weapon.mainhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.weapon.offhand",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.head",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.chest",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.legs",
+            "drop_chance": 0.0
+          },
+          {
+            "slot": "slot.armor.feet",
+            "drop_chance": 0.0
+          }
+        ]
+      },
+      "minecraft:loot": {
+        "table": "loot_tables/entities/hunter.json"
+      },
+      "minecraft:experience_reward": {
+        "on_death": "query.last_hit_by_player ? 20 : 0"
+      },
+      "minecraft:hurt_on_condition": {
+        "damage_conditions": [
+          {
+            "cause": "lava",
+            "damage_per_tick": 4,
+            "filters": {
+              "test": "in_lava"
+            }
+          }
+        ]
+      },
+      "minecraft:damage_sensor": {
+        "triggers": [
+          {
+            "cause": "all",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:frozen"
+              }
+            }
+          },
+          {
+            "cause": "block_explosion",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blastproof"
+              }
+            }
+          },
+          {
+            "cause": "entity_explosion",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blastproof"
+              }
+            }
+          },
+          {
+            "cause": "fall",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:mlg"
+              }
+            }
+          },
+          {
+            "cause": "suffocation",
+            "deals_damage": "no"
+          },
+          {
+            "cause": "entity_attack",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blocking"
+              }
+            }
+          },
+          {
+            "cause": "projectile",
+            "deals_damage": "no",
+            "on_damage": {
+              "filters": {
+                "test": "bool_property",
+                "domain": "hunter:blocking"
+              }
+            }
+          }
+        ]
+      },
+      "minecraft:conditional_bandwidth_optimization": {},
+      "minecraft:entity_sensor": {
+        "relative_range": false,
+        "subsensors": [
+          {
+            "range": [
+              16,
+              8
+            ],
+            "minimum_count": 1,
+            "cooldown": 0.25,
+            "event_filters": {
+              "all_of": [
+                {
+                  "test": "is_family",
+                  "subject": "other",
+                  "value": "irongolem"
+                },
+                {
+                  "test": "has_target",
+                  "subject": "other",
+                  "value": true
+                }
+              ]
+            },
+            "event": "hunter:golem_alert"
+          }
+        ]
+      }
+    },
+    "events": {
+      "minecraft:entity_spawned": {
+        "add": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        }
+      },
+      "hunter:ai_melee": {
+        "remove": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:ai_melee"
+          ]
+        }
+      },
+      "hunter:ai_scripted": {
+        "remove": {
+          "component_groups": [
+            "hunter:ai_melee"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:ai_scripted"
+          ]
+        }
+      },
+      "hunter:golem_alert": {
+        "set_property": {
+          "hunter:golem_alert": true
+        }
+      },
+      "hunter:skin_steve": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        }
+      },
+      "hunter:skin_alex": {
+        "remove": {
+          "component_groups": [
+            "hunter:skin_steve"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:skin_alex"
+          ]
+        }
+      }
+    }
+  }
+}

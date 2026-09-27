@@ -1,2 +1,5 @@
 entity.hunter:hunter.name=Hunter
 item.spawn_egg.entity.hunter:hunter.name=Hunter Spawn Egg
+entity.hunter:speedrunner.name=Speedrunner
+item.spawn_egg.entity.hunter:speedrunner.name=Speedrunner Spawn Egg
+item.hunter:goal_book=Speedrunner Goal Book

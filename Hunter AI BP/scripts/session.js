@@ -1,6 +1,15 @@
-import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog, isPlaceableBlock, isWoodItem } from "./blocks.js";
+import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog } from "./blocks.js";
 import { CFG } from "./config.js";
-import { emptyGear, randomName } from "./items.js";
+import { emptyGear, kitGear, randomName } from "./items.js";
+export const RUN_GOALS = ["dragon", "diamond", "golem", "warden", "elder", "wither"];
+export const RUN_GOAL_LABEL = {
+    dragon: "Kill the Ender Dragon",
+    diamond: "Find a diamond",
+    golem: "Kill an Iron Golem",
+    warden: "Kill the Warden",
+    elder: "Kill an Elder Guardian",
+    wither: "Kill the Wither",
+};
 export function newSession(id, targetId, targetName, dim, loc) {
     return {
         id,
@@ -13,13 +22,50 @@ export function newSession(id, targetId, targetName, dim, loc) {
         inv: {},
         gear: emptyGear(),
         deaths: 0,
+        kind: "hunter",
     };
 }
-/** Death wipes everything: the next hunter starts from nothing. */
+export function newRunSession(id, dim, loc, goal) {
+    const s = newSession(id, "", "", dim, loc);
+    s.kind = "runner";
+    s.name = randomName(true);
+    // (a spawn point up in the sky / on the Nether roof would never load: keep it inside the world)
+    const maxY = dim === "minecraft:nether" ? 120 : dim === "minecraft:the_end" ? 250 : 310;
+    const minY = dim === "minecraft:overworld" ? -60 : 2;
+    s.run = {
+        goal,
+        elapsed: 0,
+        spawn: { x: loc.x, y: Math.max(minY, Math.min(maxY, loc.y)), z: loc.z, dim },
+        looted: [],
+    };
+    s.adv = [];
+    s.skin = Math.random() < 0.5 ? 0 : 1;
+    return s;
+}
+export function isRunner(s) {
+    return s.kind === "runner";
+}
+/** Hard = full diamond, Impossible = full netherite (plus blocks to build with). Normal = nothing. */
+export function applyKit(s, kit) {
+    s.kit = kit;
+    const g = kitGear(kit);
+    if (!g)
+        return;
+    s.gear = g;
+    invAdd(s, "minecraft:dirt", 64);
+    invAdd(s, "minecraft:cobblestone", 32);
+    if (kit === "impossible") {
+        // end crystal PvP
+        invAdd(s, "minecraft:end_crystal", 6);
+        invAdd(s, "minecraft:obsidian", 8);
+    }
+}
+/** Death wipes everything: the next hunter starts from nothing (or from its kit again). */
 export function resetForRespawn(s) {
     s.inv = {};
     s.gear = emptyGear();
-    s.name = randomName();
+    if (s.kind !== "runner")
+        s.name = randomName();
     s.hp = 20;
     s.table = undefined;
     s.furnace = undefined;
@@ -27,7 +73,12 @@ export function resetForRespawn(s) {
     s.missingSince = undefined;
     s.pending = undefined;
     s.waterRetryAt = undefined;
+    s.stocking = undefined;
     s.deaths++;
+    if (s.kind === "runner")
+        return; // a player keeps their name (and just lost their stuff)
+    if (s.kit && s.kit !== "normal")
+        applyKit(s, s.kit);
 }
 // ---------------------------------------------------------------- inventory
 export function inv(s, id) {
@@ -78,75 +129,25 @@ export function logCount(s) {
 export function stoneCount(s) {
     return invSum(s, STONE_MATERIALS);
 }
-/** Wood it keeps back for crafting (planks for sticks/shield, a few logs to make more). */
-const WOOD_KEEP = { planks: 8, logs: 3 };
-const BUILDING_PRIORITY = new Map(BUILDING_ITEMS.map((id, i) => [id, i]));
-/**
- * Every block in its inventory it may build with, cheapest first, and how many of each it can spend:
- * junk blocks (dirt, netherrack, stone types...) → any other full block it picked up → spare planks → spare logs.
- */
-export function buildingStock(s) {
-    const cheap = [];
-    const other = [];
-    const wood = [];
-    let planks = 0;
-    let logs = 0;
-    for (const id in s.inv) {
-        const n = s.inv[id] ?? 0;
-        if (n <= 0 || !isPlaceableBlock(id))
-            continue;
-        if (isWoodItem(id)) {
-            wood.push(id);
-            if (isLog(id))
-                logs += n;
-            else
-                planks += n;
-        }
-        else if (BUILDING_PRIORITY.has(id))
-            cheap.push(id);
-        else
-            other.push(id);
-    }
-    cheap.sort((a, b) => (BUILDING_PRIORITY.get(a) ?? 0) - (BUILDING_PRIORITY.get(b) ?? 0));
-    other.sort((a, b) => (s.inv[b] ?? 0) - (s.inv[a] ?? 0)); // use up the biggest piles first
-    const out = [];
-    for (const id of cheap)
-        out.push({ id, n: s.inv[id] ?? 0 });
-    for (const id of other)
-        out.push({ id, n: s.inv[id] ?? 0 });
-    // spend wood beyond what crafting still needs: planks before logs
-    let plankSpare = Math.max(0, planks - WOOD_KEEP.planks);
-    let logSpare = Math.max(0, logs - WOOD_KEEP.logs);
-    for (const id of wood.filter((w) => !isLog(w))) {
-        const n = Math.min(plankSpare, s.inv[id] ?? 0);
-        if (n > 0)
-            out.push({ id, n });
-        plankSpare -= n;
-    }
-    for (const id of wood.filter((w) => isLog(w))) {
-        const n = Math.min(logSpare, s.inv[id] ?? 0);
-        if (n > 0)
-            out.push({ id, n });
-        logSpare -= n;
-    }
-    return out;
-}
 export function buildingCount(s) {
-    let t = 0;
-    for (const b of buildingStock(s))
-        t += b.n;
-    return t;
+    return invSum(s, BUILDING_ITEMS);
 }
 /** The block it would place next (without using it up). */
 export function peekBuildingBlock(s) {
-    return buildingStock(s)[0]?.id;
+    for (const id of BUILDING_ITEMS)
+        if ((s.inv[id] ?? 0) > 0)
+            return id;
+    return undefined;
 }
 /** Remove one building block from the stockpile and return its id. */
 export function takeBuildingBlock(s) {
-    const id = peekBuildingBlock(s);
-    if (id)
-        invTake(s, id, 1);
-    return id;
+    for (const id of BUILDING_ITEMS) {
+        if ((s.inv[id] ?? 0) > 0) {
+            invTake(s, id, 1);
+            return id;
+        }
+    }
+    return undefined;
 }
 /** Add a mined drop. Building blocks are capped per type so it doesn't hoard stacks of cobblestone. */
 export function collect(s, id) {

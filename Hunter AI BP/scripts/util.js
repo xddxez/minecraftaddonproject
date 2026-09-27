@@ -1,5 +1,21 @@
-import { system, world } from "@minecraft/server";
+import { Difficulty, system, world } from "@minecraft/server";
 export const now = () => system.currentTick;
+let peace = { t: -999, v: false };
+/** Peaceful: no hostile mobs at all (no blazes, endermen, Warden, Elder Guardian or Wither). */
+export function peaceful() {
+    const t = now();
+    if (t - peace.t < 100)
+        return peace.v;
+    let v = false;
+    try {
+        v = world.getDifficulty() === Difficulty.Peaceful;
+    }
+    catch {
+        v = false;
+    }
+    peace = { t, v };
+    return v;
+}
 export function dist(a, b) {
     return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
@@ -59,8 +75,8 @@ export function sound(dim, id, loc, volume = 1, pitch = 1) {
 }
 export function run(target, command) {
     try {
-        target.runCommand(command);
-        return true;
+        const r = target.runCommand(command);
+        return !r || typeof r.successCount !== "number" || r.successCount > 0;
     }
     catch {
         return false;
