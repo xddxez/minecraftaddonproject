@@ -104,6 +104,20 @@ export const CFG = {
     OBSIDIAN: 12, // 10 for the portal + spares for crystal PvP
     EXPLORE_LEGS: 8, // legs of ~30 blocks before it settles for what it can find
     HUD_EVERY: 10,
+    // ---- Clans (Player bots) ----
+    CLAN_MAX: 5, // clans (= chiefs) at most
+    CLAN_SIZE: 10, // members per clan, the chief included
+    CLAN_ACCEPT: 0.5, // chance a bot says yes when a chief asks it to join
+    CLAN_ASK_AGAIN: 6000, // a bot that said no gets asked again by that chief after 5 minutes
+    CLAN_RECRUIT_RANGE: 300, // chiefs walk this far to ask someone
+    GUARD_RANGE: 30, // guards never go further than this from their chief
+    CLAN_GOLEMS: 2, // iron golem guards per clan
+    CLAN_GOLEM_IRON: 36, // iron ingots (from the clan chest) per golem, like 4 iron blocks
+    CLAN_RAID_ARMOR: 1, // raids only when every member wears a full set of at least this (1 leather, 3 iron)
+    CLAN_RAID_STICK: 20, // members stay this close to the chief on a raid
+    CLAN_RAID_EVERY: 12000, // at most one raid every 10 minutes
+    CASTLE_RADIUS: 14, // castle walls: a square 29 blocks across around the keep
+    BUILD_REACH: 7, // builders place blocks this far away
     // ---- Hostile mobs ----
     MOB_RANGE: 15, // kills every hostile mob within this distance (animals are left alone)
     // ---- Items on the ground ----

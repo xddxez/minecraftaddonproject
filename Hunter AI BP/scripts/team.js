@@ -4,6 +4,7 @@ import { runGeared } from "./runplan.js";
 import { allSessions, engageRunner, runtimeOf, say } from "./sessions.js";
 import { inv, invAdd, invTake } from "./session.js";
 import { travelTo } from "./travel.js";
+import { clanName, clanWorldTick } from "./clans.js";
 import { alive, dist, distH, dlog, face, now, sound } from "./util.js";
 /**
  * Speedrunner duos. Spawn ten and they pair up into five teams of two. Each pair sticks together:
@@ -49,70 +50,11 @@ function where(s) {
 export function teamTick(t) {
     if (t % 40 !== 0)
         return;
-    clanTick(t);
+    clanWorldTick(t);
     pairUp(t, "player");
 }
-// ---------------------------------------------------------------- clans
-/**
- * Clans: Player bots join clans of 5 (in the order they arrive). Clans gear each other up with iron
- * and fight every other clan until only one clan has anyone left standing.
- */
-const CLAN_SIZE = 5;
-const CLAN_NAMES = ["§cRed Wolves", "§9Blue Sharks", "§aGreen Vipers", "§eGold Lions", "§5Purple Ravens", "§6Orange Foxes", "§bIce Bears", "§dPink Panthers"];
-let clanWon;
-export function clanName(c) {
-    return (CLAN_NAMES[c % CLAN_NAMES.length] ?? "§fClan " + c) + "§r";
-}
-function clanTick(t) {
-    const ps = [...allSessions()].filter((x) => x.kind === "player" && x.run);
-    const counts = new Map();
-    for (const x of ps)
-        if (x.clan !== undefined)
-            counts.set(x.clan, (counts.get(x.clan) ?? 0) + 1);
-    for (const x of ps) {
-        if (x.clan !== undefined)
-            continue;
-        // the newest clan with room, or a new clan
-        let c = [...counts.keys()].sort((a, b) => b - a).find((k) => (counts.get(k) ?? 0) < CLAN_SIZE);
-        if (c === undefined) {
-            c = counts.size === 0 ? 0 : Math.max(...counts.keys()) + 1;
-            say(`§7A new clan was formed: §l${clanName(c)}`);
-            clanWon = undefined;
-        }
-        x.clan = c;
-        counts.set(c, (counts.get(c) ?? 0) + 1);
-        say(`§b${x.name}§7 joined ${clanName(c)}§7 (${counts.get(c)}/${CLAN_SIZE})`);
-    }
-    // the last clan standing
-    if (counts.size >= 1 && t % 200 === 0) {
-        const everHad = Math.max(-1, ...ps.map((x) => x.clan ?? -1));
-        if (counts.size === 1 && everHad >= 1 && clanWon === undefined) {
-            clanWon = [...counts.keys()][0];
-            say(`§6§l${clanName(clanWon)}§6§l is the last clan standing!`);
-        }
-    }
-}
-/** The closest member of another clan (within 48 blocks): someone to fight. */
-export function clanFoe(rt) {
-    const s = rt.s;
-    if (s.clan === undefined)
-        return undefined;
-    let best;
-    let bd = 48;
-    for (const x of allSessions()) {
-        if (x.kind !== "player" || x.clan === undefined || x.clan === s.clan)
-            continue;
-        const r = runtimeOf(x.id);
-        if (!r || !alive(r.e) || r.e.dimension.id !== rt.e.dimension.id)
-            continue;
-        const d = dist(r.e.location, rt.e.location);
-        if (d < bd) {
-            bd = d;
-            best = r.e;
-        }
-    }
-    return best;
-}
+// ---------------------------------------------------------------- clans (see clans.ts)
+export { clanName };
 /** Clan mates (the other members of its clan). */
 export function clanMates(s) {
     if (s.clan === undefined)
@@ -120,7 +62,8 @@ export function clanMates(s) {
     return [...allSessions()].filter((x) => x !== s && x.kind === "player" && x.clan === s.clan);
 }
 function pairUp(t, kind) {
-    const runners = [...allSessions()].filter((x) => x.kind === kind && x.run);
+    // (Players in a clan don't pair up: the clan is their team)
+    const runners = [...allSessions()].filter((x) => x.kind === kind && x.run && (kind !== "player" || x.clan === undefined));
     // partners that are gone (removed / stopped): single again
     for (const r of runners) {
         if (r.mate && !runners.some((x) => x.id === r.mate && x.mate === r.id)) {

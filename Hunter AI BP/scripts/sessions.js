@@ -14,7 +14,7 @@ import { arrivalPortal, buildPortalAt, existingPortal, frontCell, portalIntact }
 import { formatTime, setTransferHook } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL, applyKit, buildingCount, invAdd, newPlayerSession, newRunSession, newSession, resetForRespawn, takeBuildingBlock, } from "./session.js";
 import { dropPreload, ensureArea, isLoaded, preload, removeArea } from "./travel.js";
-import { clanName } from "./team.js";
+import { clanName, onClanDeath } from "./clans.js";
 import { alive, blockIdAt, clamp, dist, distH, dlog, face, isDebug, now, sound } from "./util.js";
 const sessions = new Map();
 const runtimes = new Map();
@@ -953,9 +953,11 @@ export function onHunterDied(dead) {
     }
     dropEverything(dim, loc, s);
     if (s.kind === "runner" || s.kind === "player") {
-        // Speedrunners get one life; Players get 3
-        if (s.kind === "player")
+        // Speedrunners get one life; Players get 3 (a clan whose chief died: no more respawns)
+        if (s.kind === "player") {
+            onClanDeath(s);
             s.lives = (s.lives ?? 3) - 1;
+        }
         if (s.kind === "runner" || s.lives <= 0) {
             retire(s, s.kind === "runner" ? `§c${s.name} died — Speedrunners don't respawn.` : `§c${s.name} is out of lives.`);
             return;
@@ -1057,7 +1059,7 @@ export function statusLines() {
         if (s.kind === "player") {
             const rt = runtimes.get(s.id);
             const state = s.respawnAt !== undefined ? "respawning" : s.pending ? "on its way" : rt ? rt.runner?.task || rt.mode : "not loaded";
-            out.push(`§a${s.name}§7 [player] ${state} | hp ${Math.round(s.hp)} | deaths ${s.deaths}${s.home?.built ? " | has a house" : ""}${s.clan !== undefined ? " | clan " + clanName(s.clan) : ""} | lives ${s.lives ?? 3}`);
+            out.push(`§a${s.name}§7 [player] ${state} | hp ${Math.round(s.hp)} | deaths ${s.deaths}${s.home?.built ? " | has a house" : ""}${s.clan !== undefined ? " | clan " + clanName(s.clan) + " §7" + (s.clanRole ?? "") : ""} | lives ${s.lives ?? 3}`);
             continue;
         }
         if (s.kind === "runner") {
@@ -1722,6 +1724,10 @@ function tickRunnerSession(s, t) {
     if (!R)
         return;
     if (s.respawnAt !== undefined) {
+        if (s.kind === "player" && (s.lives ?? 3) <= 0) {
+            retire(s, `§c${s.name} won't be back — their clan chief is dead.`);
+            return;
+        }
         if (t < s.respawnAt)
             return;
         s.respawnAt = undefined;

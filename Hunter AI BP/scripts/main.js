@@ -10,6 +10,7 @@ import { markPlayerChest } from "./chests.js";
 import { BOOK_ID, CFG, ENTITY_ID, PLAYER_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
+import { clanStatusLines, onClanHurt } from "./clans.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
@@ -135,6 +136,9 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         // (and its teammate comes to help)
         if (src && rt.s.kind !== "hunter" && !isHunterEntity(src))
             defendMate(rt, src);
+        // clan members: hit back, the guards defend their chief, assassins get caught
+        if (src && rt.s.kind === "player")
+            onClanHurt(rt, src);
         return;
     }
     if (src && isHunterEntity(src)) {
@@ -341,6 +345,10 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             say(`§7Gave ${n} mob(s) ${["", "wood", "stone", "iron", "diamond"][tier]} gear.`);
             break;
         }
+        case "hunter:clans":
+            for (const line of clanStatusLines())
+                say(line);
+            break;
         case "hunter:status":
             for (const line of statusLines())
                 say(line);

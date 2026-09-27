@@ -1,13 +1,13 @@
 {
   "format_version": 2,
   "header": {
-    "name": "Hunter AI §7(Behavior)",
+    "name": "Hunter AI \u00a77(Behavior)",
     "description": "The Hunter gears up from nothing and hunts you down. The Speedrunner beats the game on its own. The Player just plays: builds a house, tames a wolf, raids outposts, explores.",
     "uuid": "47ce7195-fc60-4018-a4be-b1b4ea396dd8",
     "version": [
       1,
-      4,
-      2
+      5,
+      0
     ],
     "min_engine_version": [
       1,
@@ -21,8 +21,8 @@
       "uuid": "856b25d1-c498-45d8-b123-5d8889b26eed",
       "version": [
         1,
-        4,
-        2
+        5,
+        0
       ]
     },
     {
@@ -32,8 +32,8 @@
       "entry": "scripts/main.js",
       "version": [
         1,
-        4,
-        2
+        5,
+        0
       ]
     }
   ],
@@ -50,8 +50,8 @@
       "uuid": "ae6861a5-8ee0-4fcc-81c8-a6f06aebd931",
       "version": [
         1,
-        4,
-        2
+        5,
+        0
       ]
     }
   ]

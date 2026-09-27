@@ -2,6 +2,7 @@ import { world } from "@minecraft/server";
 import { holdStill, jump, pickupItems, runAway, setAI, setBlocking, setVelH } from "./actions.js";
 import { AIR, PASS, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
+import { ownClanGolem } from "./clans.js";
 import { descendOnce, grounded, pillarOnce, scriptedHit } from "./fight.js";
 import { toolItem, weaponItem } from "./items.js";
 import { goalFar, goalNear } from "./pathfind.js";
@@ -99,6 +100,8 @@ export function golemScan(rt, wide = true) {
     let pick;
     let pickScore = Number.POSITIVE_INFINITY;
     for (const g of list) {
+        if (ownClanGolem(rt.s, g))
+            continue; // (its own clan's guard)
         const tr = watchGolem(rt, g, t);
         const d = tr.d;
         const hostile = tr.hostileUntil > t;

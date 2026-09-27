@@ -12,7 +12,8 @@ import { myWolf, petTick, tameTask } from "./pets.js";
 import { runnerPlan } from "./runplan.js";
 import { ScanJob } from "./scan.js";
 import { inv, stoneCount } from "./session.js";
-import { clanFoe, mateOf, stayWithMate } from "./team.js";
+import { mateOf, stayWithMate } from "./team.js";
+import { clanEnemy, clanHome, clanIdle, clanTalk, clanTask } from "./clans.js";
 import { engageRunner } from "./sessions.js";
 import { travelTo } from "./travel.js";
 import { alive, blockIdAt, center, dist, distH, dlog, face, now } from "./util.js";
@@ -37,8 +38,11 @@ function isNight() {
         return false;
     }
 }
-/** The house it lives in: its own, or its partner's. */
+/** The house it lives in: its clan's keep, its own, or its partner's. */
 export function homeOf(s) {
+    const ch = clanHome(s);
+    if (ch)
+        return ch;
     if (s.home)
         return s.home;
     const m = mateOf(s);
@@ -61,13 +65,19 @@ export function lifeTask(rt, foe, recover) {
     if (rt.runner && /^building its house/.test(rt.runner.task ?? "") && s.home?.built)
         rt.runner.task = "playing";
     unstuckTick(rt);
-    // clan war: go after the closest member of another clan
+    // clan war: enemy clan members near its base / on a raid / right next to it
     if (t % 20 === 0 && !rt.runner?.engage) {
-        const enemy = clanFoe(rt);
+        const enemy = clanEnemy(rt);
         if (enemy)
             engageRunner(rt, enemy);
     }
+    // a clan chief is talking to it (asking it to join)
+    if (clanTalk(rt))
+        return;
     if (recover(rt))
+        return;
+    // its job in the clan (chief, guard, builder, miner, assassin)
+    if (clanTask(rt))
         return;
     // teamed up: never more than 30 blocks from its partner
     if (stayWithMate(rt))
@@ -104,7 +114,7 @@ export function lifeTask(rt, foe, recover) {
     const g = s.gear;
     const ironReady = g.pickaxe >= 3 && g.sword >= 3;
     // 1) the house: once it has iron tools (a Player whose partner has one moves in with them)
-    if (ironReady && !H?.built && !(s.teamRole === "help" && mateOf(s))) {
+    if (ironReady && !H?.built && !(s.teamRole === "help" && mateOf(s)) && s.clan === undefined) {
         houseTask(rt);
         return;
     }
@@ -112,13 +122,13 @@ export function lifeTask(rt, foe, recover) {
     if (s.clan !== undefined && ironReady && Math.min(g.helmet, g.chest, g.legs, g.feet) >= 3 && outfitTask(rt))
         return;
     // a 50-block skyscraper next to its house
-    if (H?.built && L.raided && towerTask(rt, s.home))
+    if (H?.built && L.raided && s.clan === undefined && towerTask(rt, s.home))
         return;
     // a wolf, whenever it has bones and there's one around (bones: from skeletons)
     if (tameTask(rt))
         return;
     // a pillager outpost: it keeps an eye out for one; once it has iron gear, it raids it
-    if (!L.raided) {
+    if (!L.raided && s.clan === undefined) {
         outpostLook(rt);
         // (full iron armor, an iron sword and a shield at least: pillagers hit hard)
         const raidReady = g.sword >= 3 && g.shield && Math.min(g.helmet, g.chest, g.legs, g.feet) >= 3;
@@ -137,7 +147,9 @@ export function lifeTask(rt, foe, recover) {
         }
         return;
     }
-    // 6) adventures: long trips out and back, mining diamonds in between
+    // 6) adventures: long trips out and back, mining diamonds in between (clan members stay at their base)
+    if (s.clan !== undefined && clanIdle(rt))
+        return;
     adventureTask(rt, H);
 }
 function bagHeavy(s) {
