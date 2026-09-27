@@ -10,7 +10,7 @@ import { markPlayerChest } from "./chests.js";
 import { BOOK_ID, CFG, ENTITY_ID, PLAYER_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
-import { clanStatusLines, onClanHurt } from "./clans.js";
+import { clanPhase, clanStatusLines, onClanHurt, setClanPhase } from "./clans.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
@@ -343,6 +343,15 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             const tier = Math.max(1, Math.min(4, parseInt(ev.message, 10) || 3));
             const n = skipToTier(tier);
             say(`§7Gave ${n} mob(s) ${["", "wood", "stone", "iron", "diamond"][tier]} gear.`);
+            break;
+        }
+        case "hunter:phase": {
+            // /scriptevent hunter:phase 1|2|3
+            const n = parseInt(ev.message, 10);
+            if (n >= 1 && n <= 3)
+                setClanPhase(n);
+            else
+                say(`§7Clan phase: Day ${clanPhase()} §8(/scriptevent hunter:phase 1|2|3)`);
             break;
         }
         case "hunter:clans":

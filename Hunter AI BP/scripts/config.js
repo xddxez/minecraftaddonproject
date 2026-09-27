@@ -105,17 +105,28 @@ export const CFG = {
     EXPLORE_LEGS: 8, // legs of ~30 blocks before it settles for what it can find
     HUD_EVERY: 10,
     // ---- Clans (Player bots) ----
-    CLAN_MAX: 5, // clans (= chiefs) at most
+    CLAN_PHASE: 1, // the day a new world's clans start on (1 setup, 2 gathering, 3 war); /scriptevent hunter:phase N
+    CLAN_AUTO_PHASE: true, // move on to the next day by itself...
+    CLAN_DAY_TICKS: 24000, // ...after one in-game day
+    CLAN_MAX: 5, // chiefs (= clans) at most (one chief per 3 Player bots)
     CLAN_SIZE: 10, // members per clan, the chief included
-    CLAN_ACCEPT: 0.5, // chance a bot says yes when a chief asks it to join
-    CLAN_ASK_AGAIN: 6000, // a bot that said no gets asked again by that chief after 5 minutes
-    CLAN_RECRUIT_RANGE: 300, // chiefs walk this far to ask someone
-    GUARD_RANGE: 30, // guards never go further than this from their chief
-    CLAN_GOLEMS: 2, // iron golem guards per clan
-    CLAN_GOLEM_IRON: 36, // iron ingots (from the clan chest) per golem, like 4 iron blocks
-    CLAN_RAID_ARMOR: 1, // raids only when every member wears a full set of at least this (1 leather, 3 iron)
-    CLAN_RAID_STICK: 20, // members stay this close to the chief on a raid
-    CLAN_RAID_EVERY: 12000, // at most one raid every 10 minutes
+    CLAN_ACCEPT: 0.5, // chance a bot says yes when a chief asks
+    CLAN_PITCH_COOLDOWN: 600, // a chief waits 30 s between recruiting attempts
+    CLAN_ASK_AGAIN: 24000, // that chief leaves a bot that said no alone for a day
+    CLAN_LEFT_ALONE: 6000, // ...and every chief for 5 minutes
+    CLAN_RECRUIT_RANGE: 200, // day 1: how far a chief walks to ask someone
+    CLAN_BASE_SPACING: 150, // bases at least this far apart
+    CLAN_BASE_MIN_WOOD: 30, // logs within 24 blocks for a good base spot
+    CLAN_AGGRO: 15, // day 3: attack enemy clan members this close
+    CLAN_COMPETE: 24, // ...or this close when both are harvesting (fighting over resources)
+    KNIGHT_RANGE: 10, // knights never further than this from the chief
+    JOB_WINDOW: 6000, // 5 minutes to get something done at your job...
+    JOB_WARNINGS: 3, // ...or a warning; this many and you're exiled
+    EXILE_GRACE: 1200, // an exile has a minute to leave before its old clan attacks
+    SPY_TRUST: 24000, // a spy waits a full day inside before going for the chief
+    TRAP_TNT: 5, // TNT a trapper puts under an enemy chest
+    CLAN_GOLEMS: 2, // iron golem guards per clan (they only fight on day 3)
+    CLAN_GOLEM_IRON: 36, // iron ingots from the clan chest per golem
     CASTLE_RADIUS: 14, // castle walls: a square 29 blocks across around the keep
     BUILD_REACH: 7, // builders place blocks this far away
     // ---- Hostile mobs ----

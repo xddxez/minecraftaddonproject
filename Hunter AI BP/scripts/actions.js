@@ -164,7 +164,8 @@ export function applyEquipment(rt, mainhand) {
     const want = {
         main: mainhand,
         off: g.shield ? "minecraft:shield" : "",
-        head: armorItem("helmet", g.helmet),
+        // (a clan chief wears a skeleton skull: that's how you tell it apart)
+        head: rt.s.clanRole === "chief" ? "minecraft:skeleton_skull" : armorItem("helmet", g.helmet),
         chest: armorItem("chest", g.chest),
         legs: armorItem("legs", g.legs),
         feet: armorItem("feet", g.feet),
