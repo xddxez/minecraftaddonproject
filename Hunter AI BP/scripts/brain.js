@@ -12,11 +12,12 @@ import { chaseMode, combatMode, lineOfSight, towerCondition, towerKeep, towerMod
 import { golemMode, golemScan, isHostile, readAlert, startGolem } from "./golem.js";
 import { hostileScan, mobMode } from "./hostiles.js";
 import { hasWeapon, toolItem, weaponItem } from "./items.js";
+import { upgradeDiamonds } from "./friend.js";
 import { Mover } from "./mover.js";
 import { fullyGeared, nextPlan } from "./planner.js";
 import { buildingCount } from "./session.js";
 import { fleeMode, hideMode, retreatMode, startHide } from "./survive.js";
-import { alive, dist, dlog, face, now } from "./util.js";
+import { alive, dist, dlog, face, now, sound } from "./util.js";
 import { workStep } from "./work.js";
 import { emoteBusy, emoteTick } from "./emote.js";
 import { lootTask } from "./loot.js";
@@ -368,8 +369,16 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
         return;
     }
     blastproofTick(rt);
-    if (now() % 20 === 0)
+    if (now() % 20 === 0) {
         checkOwned(rt.s);
+        // diamonds (mined, looted, off a kill) become diamond gear right away — a Friend only uses the
+        // ones its player gave back to it (the rest are for its player)
+        const made = upgradeDiamonds(rt.s);
+        if (made.length > 0) {
+            sound(rt.e.dimension, "armor.equip_diamond", rt.e.location, 0.9, 1);
+            dlog(`${rt.s.name} made diamond ${made.join(", ")}`);
+        }
+    }
     // (against the Warden: Strength II and golden-apple absorption hearts kept up the whole fight)
     let warden = false;
     if (rt.golem && rt.s.kind === "runner") {

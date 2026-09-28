@@ -956,13 +956,20 @@ export function onHunterDied(dead) {
         // Speedrunners get one life; Players get 3 (a clan whose chief died: no more respawns)
         if (s.kind === "player") {
             onClanDeath(s);
-            s.lives = (s.lives ?? 3) - 1;
+            // a player's Friend always comes back; a clanless bot has only the one life
+            if (s.friendOf)
+                s.lives = 3;
+            else if (s.clan === undefined)
+                s.lives = 0;
+            else
+                s.lives = (s.lives ?? 3) - 1;
         }
         if (s.kind === "runner" || s.lives <= 0) {
-            retire(s, s.kind === "runner" ? `§c${s.name} died — Speedrunners don't respawn.` : `§c${s.name} is out of lives.`);
+            retire(s, s.kind === "runner" ? `§c${s.name} died — Speedrunners don't respawn.` : s.clan === undefined ? `§c${s.name} died — clanless, no second life.` : `§c${s.name} is out of lives.`);
             return;
         }
-        broadcast(`§7${s.name} has §f${s.lives}§7 ${s.lives === 1 ? "life" : "lives"} left`);
+        if (!s.friendOf)
+            broadcast(`§7${s.name} has §f${s.lives}§7 ${s.lives === 1 ? "life" : "lives"} left`);
         onRunnerDied(s, loc, dim);
         return;
     }
@@ -1219,8 +1226,13 @@ function adoptPlayer(e) {
     save(true);
 }
 /** /scriptevent hunter:player (or the book) — a survival Player appears in front of you. */
-export function startPlayer(p) {
+export function startPlayer(p, friend = false) {
     const s = newPlayerSession(newId(), p.dimension.id, p.location);
+    if (friend) {
+        // Friend + AI: this player's companion (follows, protects, gives, builds — always respawns)
+        s.friendOf = p.id;
+        s.friendName = p.name;
+    }
     let spot = p.location;
     try {
         const v = p.getViewDirection();

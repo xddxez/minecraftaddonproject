@@ -4,7 +4,7 @@ import { runGeared } from "./runplan.js";
 import { allSessions, engageRunner, runtimeOf, say } from "./sessions.js";
 import { inv, invAdd, invTake } from "./session.js";
 import { travelTo } from "./travel.js";
-import { clanName, clanWorldTick } from "./clans.js";
+import { clanName, clansEnabled, clanWorldTick } from "./clans.js";
 import { alive, dist, distH, dlog, face, now, sound } from "./util.js";
 /**
  * Speedrunner duos. Spawn ten and they pair up into five teams of two. Each pair sticks together:
@@ -51,7 +51,9 @@ export function teamTick(t) {
     if (t % 40 !== 0)
         return;
     clanWorldTick(t);
-    pairUp(t, "player");
+    // (clans switched off in the book: Players don't pair up or team up either — they just survive)
+    if (clansEnabled())
+        pairUp(t, "player");
 }
 // ---------------------------------------------------------------- clans (see clans.ts)
 export { clanName };
@@ -63,7 +65,7 @@ export function clanMates(s) {
 }
 function pairUp(t, kind) {
     // (Players in a clan don't pair up: the clan is their team)
-    const runners = [...allSessions()].filter((x) => x.kind === kind && x.run && (kind !== "player" || x.clan === undefined));
+    const runners = [...allSessions()].filter((x) => x.kind === kind && x.run && (kind !== "player" || (x.clan === undefined && !x.friendOf)));
     // partners that are gone (removed / stopped): single again
     for (const r of runners) {
         if (r.mate && !runners.some((x) => x.id === r.mate && x.mate === r.id)) {

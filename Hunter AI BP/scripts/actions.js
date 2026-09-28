@@ -9,17 +9,50 @@ export function toolsOf(g) {
 }
 // ---------------------------------------------------------------- movement primitives
 /** Set horizontal velocity, keep vertical. */
+/** Knocked back (hit): until when its own steering leaves its velocity alone. */
+const knockedUntil = new Map();
+export function setKnocked(id, until) {
+    knockedUntil.set(id, until);
+    if (knockedUntil.size > 256)
+        for (const [k, v] of knockedUntil)
+            if (v < now())
+                knockedUntil.delete(k);
+}
+function knocked(e) {
+    try {
+        return (knockedUntil.get(e.id) ?? 0) > now();
+    }
+    catch {
+        return false;
+    }
+}
+function airborne(e) {
+    try {
+        return !e.isOnGround && !e.isInWater;
+    }
+    catch {
+        return false;
+    }
+}
+/**
+ * Set horizontal velocity, keep vertical. Like a player: full control on the ground, only a little in
+ * the air (no turning around mid-jump), and none at all while it's flying back from a hit.
+ */
 export function setVelH(e, vx, vz) {
+    if (knocked(e))
+        return;
     try {
         const v = e.getVelocity();
-        e.applyImpulse({ x: vx - v.x, y: 0, z: vz - v.z });
+        const k = airborne(e) ? 0.3 : 1;
+        e.applyImpulse({ x: (vx - v.x) * k, y: 0, z: (vz - v.z) * k });
     }
     catch {
         /* ignore */
     }
 }
+/** Stop walking (on the ground; in the air it keeps its momentum, like a player). */
 export function holdStill(rt) {
-    if (now() < rt.knockUntil)
+    if (now() < rt.knockUntil || knocked(rt.e) || airborne(rt.e))
         return;
     try {
         const v = rt.e.getVelocity();
@@ -30,10 +63,22 @@ export function holdStill(rt) {
         /* ignore */
     }
 }
+const lastJump = new Map();
+/**
+ * A normal player jump (~1.25 blocks). Never twice in a row: the game still reports the old (downward)
+ * speed for a tick after a jump, so jumping again right away stacked a second jump on top — that's what
+ * sent them flying so high. At most player jump strength.
+ */
 export function jump(e, power = 0.42) {
     try {
+        const t = now();
+        if (t - (lastJump.get(e.id) ?? -99) < 8)
+            return;
         const v = e.getVelocity();
-        e.applyImpulse({ x: 0, y: power - v.y, z: 0 });
+        e.applyImpulse({ x: 0, y: Math.min(power, 0.42) - v.y, z: 0 });
+        lastJump.set(e.id, t);
+        if (lastJump.size > 256)
+            lastJump.clear();
     }
     catch {
         /* ignore */

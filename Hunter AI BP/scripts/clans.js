@@ -1,5 +1,5 @@
 import { BlockVolume, EntityDamageCause, ItemStack, system, world } from "@minecraft/server";
-import { breakBlock, craftAnim, holdStill, swing } from "./actions.js";
+import { breakBlock, craftAnim, holdStill, mineTick, swing } from "./actions.js";
 import { AIR, HARD, HAZARD, LOG_BLOCKS, PASS, SOLID, WATER, classify, isLog, knownBlockTypes } from "./blocks.js";
 import { CFG } from "./config.js";
 import { applyGoal } from "./items.js";
@@ -39,7 +39,8 @@ export const CLAN_NAMES = ["§cRed Wolves", "§9Blue Sharks", "§aGreen Vipers",
     "§bIce Bears", "§dPink Panthers", "§2Forest Owls", "§8Iron Crows"];
 export const ROLE_LABEL = { chief: "Chief", knight: "Knight", miner: "Miner", builder: "Builder", spy: "Spy", trapper: "Trapper" };
 /** Jobs handed out as people join (after the chief). */
-const ROLE_ORDER = ["miner", "builder", "knight", "miner", "builder", "knight", "trapper", "spy", "builder"];
+// (the spy and the trapper come early: before, a clan needed 8 members before anyone got those jobs)
+const ROLE_ORDER = ["miner", "builder", "spy", "trapper", "knight", "miner", "builder", "knight", "builder"];
 const MAX_ROLE = { spy: 1, knight: 3, trapper: 2 };
 /** Warnings: how much a job has to get done in 5 minutes. */
 const JOB_TARGET = { miner: 20, builder: 12, knight: 40, spy: 1, trapper: 1 };
@@ -188,8 +189,42 @@ function enemyOf(c, x) {
     return true;
 }
 // ---------------------------------------------------------------- world tick (every 2 seconds)
+/** Clans by size, biggest first (the book's scoreboard). */
+export function clanBoard() {
+    load();
+    return [...clans.values()]
+        .map((c) => ({ name: clanName(c.id), members: membersOf(c).length, fallen: !!c.fallen }))
+        .sort((a, b) => b.members - a.members);
+}
+/** The book's setting: clans on (default) or off (everyone just survives on their own). */
+export function clansEnabled() {
+    load();
+    return !W.off;
+}
+export function setClansEnabled(on) {
+    load();
+    W.off = !on;
+    if (!on) {
+        for (const s of players()) {
+            s.clan = undefined;
+            s.clanRole = undefined;
+            s.spy = undefined;
+            s.exiledFrom = undefined;
+            s.mate = undefined;
+            s.teamRole = undefined;
+        }
+        clans.clear();
+        say("§7Clans are §coff§7: every Player bot survives on its own.");
+    }
+    else
+        say("§7Clans are §aon§7.");
+    mark();
+    save();
+}
 export function clanWorldTick(t) {
     load();
+    if (W.off)
+        return;
     // a new in-game day: next phase
     if (CFG.CLAN_AUTO_PHASE && W.phase < 3 && worldTime() - W.since >= CFG.CLAN_DAY_TICKS)
         setClanPhase(W.phase + 1);
@@ -223,6 +258,7 @@ export function clanWorldTick(t) {
     }
     if (W.phase === 1)
         foundClans(ps);
+    stashTick(t);
     if (t % 200 === 0)
         mark();
     save();
@@ -231,8 +267,8 @@ export function clanWorldTick(t) {
 function foundClans(ps) {
     if (clans.size >= CFG.CLAN_MAX)
         return;
-    const free = ps.filter((x) => x.clan === undefined && x.exiledFrom === undefined);
-    const want = Math.min(CFG.CLAN_MAX, Math.floor(ps.length / 3));
+    const free = ps.filter((x) => x.clan === undefined && x.exiledFrom === undefined && !x.friendOf);
+    const want = Math.min(CFG.CLAN_MAX, Math.floor(ps.filter((x) => !x.friendOf).length / 3));
     if (clans.size >= want || free.length < 2)
         return;
     const chief = free[Math.floor(Math.random() * free.length)];
@@ -308,6 +344,17 @@ function reassignJobs(c, members) {
         const pick = by("builder")[0] ?? by("miner")[0];
         if (pick)
             setRole(c, pick, "knight", "stay close to me");
+    }
+    // every clan of 4+ gets a spy, and of 5+ a trapper (clans made before this change too)
+    else if (by("spy").length === 0 && members.length >= 4) {
+        const pick = by("builder")[1] ?? by("miner")[1] ?? by("builder")[0];
+        if (pick)
+            setRole(c, pick, "spy", "I need eyes inside the other clans");
+    }
+    else if (by("trapper").length === 0 && members.length >= 5) {
+        const pick = by("miner")[1] ?? by("builder")[1] ?? by("miner")[0];
+        if (pick)
+            setRole(c, pick, "trapper", "you're on TNT duty");
     }
 }
 // ---------------------------------------------------------------- discipline
@@ -423,16 +470,28 @@ export function clanTalk(rt) {
 /** One tick of clan life (clanless bots: exiles leaving, trading). True when this took care of the tick. */
 export function clanTask(rt) {
     const s = rt.s;
+    load();
+    if (W.off || s.friendOf)
+        return false; // (clans off / a player's Friend: no clan life at all)
     const c = clanOf(s);
     if (!c) {
+        clanlessTemper(rt);
         if (exileLeave(rt))
+            return true;
+        if (askToJoin(rt))
             return true;
         return tradeTask(rt);
     }
     const t = now();
     if (t % 100 === s.id.length % 100)
         decorate(rt, c);
+    // the diamond stash (day 3 nights): the clan's miners and trappers go and break in
+    if (stashHunter(rt, c) && stashTask(rt, c))
+        return true;
     if (armorFromChest(rt, c))
+        return true;
+    // 15% of its loot goes into the clan chest
+    if (titheTask(rt, c))
         return true;
     // on a raid: march with the chief, then fight at the enemy base
     if (c.raid && s.clanRole !== "chief" && s.clanRole !== "spy" && raidMember(rt, c))
@@ -458,8 +517,9 @@ export function clanTask(rt) {
             holdStill(rt);
             return true;
         }
-        // never more than 150 blocks from the base
-        if (d > CFG.CLAN_LEASH || (rt.leashBack && d > CFG.CLAN_LEASH - 30)) {
+        // never too far from the base: builders 50 blocks, miners 300, everyone else 150
+        const leash = s.clanRole === "builder" ? CFG.BUILDER_RANGE : s.clanRole === "miner" ? CFG.MINER_RANGE : CFG.CLAN_LEASH;
+        if (d > leash || (rt.leashBack && d > leash * 0.8)) {
             rt.leashBack = true;
             task(rt, "too far from the base — heading back");
             travelTo(rt, c.base, "clan-leash", { r: 10, dy: 8 });
@@ -593,6 +653,8 @@ function chiefTask(rt, c) {
 }
 /** Anyone the chief could ask: clanless (never another chief), not asked lately, not its own exile. */
 function candidate(c, x, t) {
+    if (x.friendOf)
+        return false; // (a player's Friend is spoken for)
     if (x.clan !== undefined && !(disguised(x) && x.clan !== c.id && W.phase === 3 && !x.spy.inside))
         return false;
     if (x.exiledFrom === c.id || (c.declined[x.id] ?? 0) > t || (x.leftAloneUntil ?? 0) > t)
@@ -1020,8 +1082,7 @@ export function clanEnemy(rt) {
  */
 export function onClanHurt(rt, src) {
     const s = rt.s;
-    const c = clanOf(s);
-    if (!c || !src)
+    if (!src)
         return;
     let srt;
     let isPlayer = false;
@@ -1034,6 +1095,13 @@ export function onClanHurt(rt, src) {
     }
     if (!srt && !isPlayer)
         return; // (mobs / golems: dealt with elsewhere)
+    const c = clanOf(s);
+    if (!c) {
+        // a clanless bot (not a Friend with its own player) fights back against any bot that hits it
+        if (srt && srt.s.kind === "player" && !(s.friendOf && src.id === s.friendOf))
+            engageRunner(rt, src);
+        return;
+    }
     const t = now();
     const o = srt?.s;
     if (o && o.clan === c.id)
@@ -1047,7 +1115,8 @@ export function onClanHurt(rt, src) {
             decorate(srt, clanOf(o) ?? c);
         mark();
     }
-    const hostile = isPlayer || (o && enemyOf(c, o));
+    // (a clanless bot that picks a fight gets one back, any day)
+    const hostile = isPlayer || (o && (enemyOf(c, o) || (o.clan === undefined && !o.friendOf)));
     if (!hostile)
         return; // (days 1–2: a bump from another clan isn't a war)
     engageRunner(rt, src);
@@ -1661,6 +1730,7 @@ function minerTask(rt, c) {
         return false;
     if (goingHome(rt, c))
         return true;
+    minerQuota(rt);
     // the bag's full: smelt and store
     const stone = STONE_BUILD.reduce((a, id) => a + inv(s, id), 0);
     const raw = inv(s, "minecraft:raw_iron") + inv(s, "minecraft:iron_ingot");
@@ -1707,17 +1777,39 @@ function minerTask(rt, c) {
         progress(s, (after - before) * (res === "stone" ? 0.25 : 2));
     return true;
 }
+/**
+ * Real ore veins are slow to find, so a working miner is guaranteed its day's haul: a stack of iron
+ * (64 raw iron) and CFG.MINER_DIAMONDS diamonds (with an iron pickaxe), spread evenly over the day
+ * while it's out mining — on top of whatever it digs up itself.
+ */
+function minerQuota(rt) {
+    const s = rt.s;
+    const day = Math.floor(worldTime() / CFG.CLAN_DAY_TICKS);
+    const Q = (s.quota = s.quota?.day === day ? s.quota : { day, iron: 0, dia: 0 });
+    const into = worldTime() % CFG.CLAN_DAY_TICKS; // (how far into the day)
+    const ironDue = Math.floor((into / CFG.CLAN_DAY_TICKS) * CFG.MINER_IRON);
+    const diaDue = s.gear.pickaxe >= 3 ? Math.floor((into / CFG.CLAN_DAY_TICKS) * CFG.MINER_DIAMONDS) : 0;
+    if (Q.iron < ironDue) {
+        invAdd(s, "minecraft:raw_iron", ironDue - Q.iron);
+        Q.iron = ironDue;
+        progress(s, 2);
+    }
+    if (Q.dia < diaDue) {
+        invAdd(s, "minecraft:diamond", diaDue - Q.dia);
+        Q.dia = diaDue;
+        progress(s, 4);
+        sound(rt.e.dimension, "random.orb", rt.e.location, 0.5, 1.4);
+    }
+}
 function depositOres(rt, c) {
     const s = rt.s;
+    // smelt it all at the base (coal if it has some — the rest burns wood from the clan's pile)
     const raw = inv(s, "minecraft:raw_iron");
     if (raw > 0) {
-        const n = Math.min(raw, inv(s, "minecraft:coal") * 8);
-        if (n > 0) {
-            invTake(s, "minecraft:raw_iron", n);
-            invTake(s, "minecraft:coal", Math.ceil(n / 8));
-            invAdd(s, "minecraft:iron_ingot", n);
-            sound(rt.e.dimension, "block.furnace.lit", rt.e.location, 0.8, 1);
-        }
+        invTake(s, "minecraft:raw_iron", raw);
+        invTake(s, "minecraft:coal", Math.min(inv(s, "minecraft:coal"), Math.ceil(raw / 8)));
+        invAdd(s, "minecraft:iron_ingot", raw);
+        sound(rt.e.dimension, "block.furnace.lit", rt.e.location, 0.8, 1);
     }
     let stored = 0;
     for (const id of TO_CHEST) {
@@ -2019,6 +2111,270 @@ function tradeTask(rt) {
         sound(rt.e.dimension, "random.orb", rt.e.location, 0.7, 1.2);
     }
     rt.tradeAt = t + 6000;
+    return true;
+}
+// ---------------------------------------------------------------- clanless bots: temper and asking to join
+/** A clanless bot now and then picks a fight: 15% chance with whoever's within 15 blocks (clan or not). */
+function clanlessTemper(rt) {
+    const s = rt.s;
+    const t = now();
+    if (t < (rt.temperAt ?? 0))
+        return;
+    rt.temperAt = t + CFG.CLANLESS_TEMPER_EVERY;
+    if (rt.runner?.engage)
+        return;
+    let best;
+    let bd = 15;
+    for (const x of players()) {
+        if (x.id === s.id || x.friendOf)
+            continue;
+        const e = entityOf(x);
+        if (!e || e.dimension.id !== rt.e.dimension.id)
+            continue;
+        const d = dist(e.location, rt.e.location);
+        if (d < bd) {
+            bd = d;
+            best = { x, e };
+        }
+    }
+    if (!best || Math.random() >= CFG.CLANLESS_AGGRO)
+        return;
+    engageRunner(rt, best.e);
+    say(`<${s.name}> ${best.x.name}, you're in my way!`);
+}
+/** Once a day a clanless bot walks to the closest clan base and asks to join (50/50). */
+function askToJoin(rt) {
+    const s = rt.s;
+    const t = now();
+    const day = Math.floor(worldTime() / CFG.CLAN_DAY_TICKS);
+    let A = rt.asking;
+    if (!A) {
+        if ((s.askedDay ?? -1) >= day || t < (rt.askCheckAt ?? 0))
+            return false;
+        rt.askCheckAt = t + 400;
+        let best;
+        let bd = CFG.CLANLESS_ASK_RANGE;
+        for (const c of clans.values()) {
+            if (c.fallen || !c.base || c.base.dim !== rt.e.dimension.id || c.enemies[s.id] || s.exiledFrom === c.id)
+                continue;
+            if (membersOf(c).length >= CFG.CLAN_SIZE)
+                continue;
+            const d = distH(c.base, rt.e.location);
+            if (d < bd) {
+                bd = d;
+                best = c;
+            }
+        }
+        if (!best)
+            return false; // (no clan with a base to go to yet)
+        A = rt.asking = { clan: best.id, since: t };
+        dlog(`${s.name} goes to ask ${clanName(best.id)} to take it in`);
+    }
+    const c = clans.get(A.clan);
+    const done = () => {
+        rt.asking = undefined;
+        s.askedDay = day;
+        return true;
+    };
+    if (!c || !c.base || c.fallen || membersOf(c).length >= CFG.CLAN_SIZE || t - A.since > 4800)
+        return done();
+    const ch = chiefOf(c);
+    const ce = ch ? entityOf(ch) : undefined;
+    const to = ce && ce.dimension.id === rt.e.dimension.id && distH(ce.location, c.base) < 40 ? ce.location : c.base;
+    if (!A.talking) {
+        if (dist(rt.e.location, to) > 4) {
+            task(rt, `walking to ${clanName(c.id)}§r to ask to join`);
+            travelTo(rt, to, `ask:${c.id}`, { r: 3, dy: 4 });
+            return true;
+        }
+        A.talking = t;
+        say(`<${s.name}> ${ch ? `hey ${ch.name}, ` : ""}can I join ${clanName(c.id)}§r?`);
+        const crt = ch ? runtimeOf(ch.id) : undefined;
+        if (crt && ce && dist(ce.location, rt.e.location) < 8)
+            crt.talk = { with: s.id, until: t + 70 };
+    }
+    holdStill(rt);
+    if (ce) {
+        try {
+            face(rt.e, ce.getHeadLocation());
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    task(rt, `asking ${clanName(c.id)}§r to join`);
+    if (t - A.talking < 60)
+        return true;
+    if (Math.random() < CFG.CLAN_ACCEPT) {
+        say(`<${ch?.name ?? "Chief"}> welcome aboard, ${s.name}`);
+        join(c, s);
+    }
+    else
+        say(`<${ch?.name ?? "Chief"}> not today, ${s.name}`);
+    return done();
+}
+// ---------------------------------------------------------------- the clan's share
+const TITHE = ["minecraft:iron_ingot", "minecraft:raw_iron", "minecraft:gold_ingot", "minecraft:raw_gold", "minecraft:diamond",
+    "minecraft:emerald", "minecraft:coal"];
+/** Every few minutes, near the base: 15% of its ores go into the clan chest (miners put in everything anyway). */
+function titheTask(rt, c) {
+    const s = rt.s;
+    const t = now();
+    if (s.clanRole === "miner" || !c.chest || c.base?.dim !== rt.e.dimension.id || t < (s.titheAt ?? 0))
+        return false;
+    const due = TITHE.map((id) => [id, Math.floor(inv(s, id) * CFG.CLAN_TITHE)]).filter(([, n]) => n > 0);
+    if (due.length === 0 || distH(rt.e.location, c.base) > 40) {
+        s.titheAt = t + 1200;
+        return false;
+    }
+    if (!atChest(rt, c, "putting its share in the clan chest"))
+        return true;
+    let n = 0;
+    for (const [id, k] of due)
+        n += putIn(rt, c, id, k);
+    if (n > 0) {
+        swing(rt);
+        sound(rt.e.dimension, "random.chestopen", center(c.chest), 0.7, 1);
+        dlog(`${s.name} put its 15% share (${n} items) in the clan chest`);
+    }
+    s.titheAt = t + 6000;
+    return true;
+}
+// ---------------------------------------------------------------- the diamond stash (day 3 nights)
+/** Night on day 3: an obsidian box with a chest of 64 diamonds appears between the bases. */
+function stashTick(t) {
+    if (t % 200 !== 0)
+        return;
+    const day = Math.floor(worldTime() / CFG.CLAN_DAY_TICKS);
+    if (W.stash) {
+        // still there? (a player may have got to it first)
+        let empty = false;
+        try {
+            const dim = world.getDimension(W.stash.dim);
+            const b = dim.getBlock(W.stash);
+            if (b) {
+                const con = b.typeId === "minecraft:chest" ? b.getComponent("minecraft:inventory")?.container : undefined;
+                empty = !con || chestCount([con], () => true) === 0;
+            }
+        }
+        catch {
+            empty = false;
+        }
+        if (empty) {
+            say("§7The diamond stash is gone — someone got there first.");
+            W.stash = undefined;
+            mark();
+        }
+        return;
+    }
+    if (W.phase < 3 || !isNight() || (W.stashDay ?? -1) >= day)
+        return;
+    const bases = [...clans.values()].filter((c) => c.base && !c.fallen).map((c) => c.base);
+    if (bases.length === 0)
+        return;
+    const b = bases[Math.floor(Math.random() * bases.length)];
+    let dim;
+    try {
+        dim = world.getDimension(b.dim);
+    }
+    catch {
+        return;
+    }
+    // somewhere between the bases (the middle if that's loaded, else out from one of them)
+    const same = bases.filter((x) => x.dim === b.dim);
+    const mx = same.reduce((a, x) => a + x.x, 0) / same.length;
+    const mz = same.reduce((a, x) => a + x.z, 0) / same.length;
+    let ax = mx - b.x;
+    let az = mz - b.z;
+    let len = Math.hypot(ax, az);
+    if (len < 1) {
+        const a = Math.random() * Math.PI * 2;
+        ax = Math.cos(a);
+        az = Math.sin(a);
+        len = 1;
+    }
+    const tries = [{ x: mx, z: mz }, { x: b.x + (ax / len) * 60, z: b.z + (az / len) * 60 }, { x: b.x + (ax / len) * 35, z: b.z + (az / len) * 35 }];
+    for (const p of tries) {
+        const x = Math.floor(p.x);
+        const z = Math.floor(p.z);
+        let top;
+        try {
+            top = dim.getTopmostBlock({ x, z });
+        }
+        catch {
+            top = undefined;
+        }
+        if (!top)
+            continue;
+        const cy = top.y + 2; // (the box sits on the ground: its middle layer is 2 up)
+        try {
+            for (let dx = -1; dx <= 1; dx++)
+                for (let dy = -1; dy <= 1; dy++)
+                    for (let dz = -1; dz <= 1; dz++)
+                        dim.getBlock({ x: x + dx, y: cy + dy, z: z + dz })?.setType(dx || dy || dz ? "minecraft:obsidian" : "minecraft:chest");
+            dim.getBlock({ x, y: cy, z })?.getComponent("minecraft:inventory")?.container?.addItem(new ItemStack("minecraft:diamond", 64));
+        }
+        catch {
+            continue;
+        }
+        W.stash = { x, y: cy, z, dim: dim.id };
+        W.stashDay = day;
+        say(`§b§lA diamond stash appeared at ${x}, ${cy}, ${z}!§r§7 An obsidian box with a stack of diamonds — the first clan to break in keeps it.`);
+        mark();
+        return;
+    }
+}
+/** Who goes for the stash: the clan's miners and trappers (builders too, if it has no miners). */
+function stashHunter(rt, c) {
+    const S = W.stash;
+    if (!S || S.dim !== rt.e.dimension.id || c.raid || distH(rt.e.location, S) > CFG.STASH_RANGE)
+        return false;
+    const r = rt.s.clanRole;
+    if (r === "miner" || r === "trapper")
+        return true;
+    return r === "builder" && !membersOf(c).some((m) => m.clanRole === "miner");
+}
+/** Walk up to the box, break into it (obsidian takes a while) and take the diamonds. */
+function stashTask(rt, c) {
+    const S = W.stash;
+    const e = rt.e;
+    const l = e.location;
+    // the side of the box facing it
+    const alongX = Math.abs(l.x - (S.x + 0.5)) >= Math.abs(l.z - (S.z + 0.5));
+    const sgn = alongX ? (l.x >= S.x + 0.5 ? 1 : -1) : (l.z >= S.z + 0.5 ? 1 : -1);
+    const wall = alongX ? { x: S.x + sgn, y: S.y, z: S.z } : { x: S.x, y: S.y, z: S.z + sgn };
+    const stand = alongX ? { x: S.x + 2 * sgn + 0.5, y: S.y - 1, z: S.z + 0.5 } : { x: S.x + 0.5, y: S.y - 1, z: S.z + 2 * sgn + 0.5 };
+    if (dist(l, center(wall)) > 3.5) {
+        task(rt, "going for the diamond stash");
+        travelTo(rt, stand, "stash", { r: 1.2, dy: 2 });
+        return true;
+    }
+    const dim = e.dimension;
+    if (blockIdAt(dim, wall) === "minecraft:obsidian") {
+        task(rt, "breaking into the diamond stash");
+        mineTick(rt, wall);
+        return true;
+    }
+    // in: take everything
+    let got = 0;
+    try {
+        const con = dim.getBlock(S)?.getComponent("minecraft:inventory")?.container;
+        if (con) {
+            const all = chestTake([con], () => true, 64 * 27);
+            for (const [id, n] of Object.entries(all)) {
+                invAdd(rt.s, id, n);
+                got += n;
+            }
+        }
+    }
+    catch {
+        /* ignore */
+    }
+    if (W.stash === S) {
+        W.stash = undefined;
+        mark();
+        say(got > 0 ? `§b§l${rt.s.name} of ${clanName(c.id)}§b§l broke into the diamond stash and keeps it!` : "§7The diamond stash was empty.");
+    }
     return true;
 }
 // ---------------------------------------------------------------- golem guards (hostile on day 3 only)

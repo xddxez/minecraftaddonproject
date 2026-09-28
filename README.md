@@ -21,6 +21,26 @@ Jobs: **knights** (stay within 10 blocks of the chief and defend it), **miners**
 
 A member that gets nothing done at its job for 5 minutes gets a warning. At 3 warnings it's exiled and has to leave, or its old clan attacks it. Other clans can recruit exiles. Clanless bots trade ores and spare weapons with a clan's chest for iron and gold. Once a chief dies, nobody in that clan respawns any more.
 
+- **Miners** bring in at least a stack of iron and 15 diamonds a day, and can go up to 300 blocks from the base. **Builders** stay within 50 blocks. Everyone else stays within 150.
+- Every member puts 15% of its ores into the clan chest.
+- **Clanless bots** have only one life. They have a 15% chance to pick a fight with a bot within 15 blocks, and once a day walk to the closest clan base and ask to join (50/50).
+- **Diamond stash:** on day 3 nights an obsidian box with a chest holding a stack of diamonds appears between the bases. The first clan to break in keeps it.
+
+## Everyone
+
+- Every bot turns diamonds into diamond gear as soon as it has them (mined, looted or taken off a kill).
+- Player bots and Speedrunners go: 30 wood → wooden tools → stone tools → 30 coal → iron pickaxe → more iron → strip-mine for full diamond gear.
+- Player bots spend 10 minutes on the surface, then up to 15 underground, and around again. They hunt animals within 15 blocks for food.
+- Movement is closer to a player's: normal jump height, knockback that carries them, little air control, and no bridging out into thin air.
+
+## The book
+
+Every player gets the **Hunter AI book** the first time they join. It has:
+
+- **Scoreboard:** most kills and the biggest clans.
+- **Settings:** clans on or off. Off means Player bots don't form clans, pair up or team up; they just survive.
+- **Spawn my Friend AI:** a Player bot that's yours. It stays within 45 blocks (digging or building its way back), protects you, hands you its diamonds and iron (throw some back and it keeps those), builds you a house with a bed and sets your spawn there, kills golems for iron, takes anything you throw at it as a gift, and always respawns.
+
 - `/scriptevent hunter:phase 1|2|3` jumps to a day (otherwise it moves on by itself every in-game day; see `CLAN_PHASE` / `CLAN_AUTO_PHASE` in `config.js`).
 - `/scriptevent hunter:clans` shows the phase, every clan's base and build progress, whether it's raid-ready, each member's job, warnings and what it's doing right now, and the exiles.
 - `/scriptevent hunter:setbase` sets the base of the closest chief that doesn't have one yet, right where you stand.

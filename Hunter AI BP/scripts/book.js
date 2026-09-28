@@ -4,6 +4,8 @@ import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
 import { getGlobalGoal, runnerCount, setRunnerGoal, startPlayer, startRunner, statusLines } from "./sessions.js";
 import { peaceful } from "./util.js";
 import { replayList, startReplay, stopReplays } from "./replay.js";
+import { clanBoard, clansEnabled, setClansEnabled } from "./clans.js";
+import { killBoard } from "./scores.js";
 /**
  * The Speedrunner goal book: pick what every Speedrunner is trying to do, spawn one, or check on
  * how the runs are going.
@@ -33,7 +35,7 @@ export function openBook(p, tries = 0) {
     const cur = getGlobalGoal();
     const n = runnerCount();
     const form = new ActionFormData()
-        .title("§l§3Speedrunner Goals")
+        .title("§l§3Hunter AI")
         .body(`Current goal: §b${RUN_GOAL_LABEL[cur]}§r\n` +
         `Speedrunners in this world: §e${n}§r\n\n` +
         "Pick what every Speedrunner has to do to win. They keep what they already have." +
@@ -45,6 +47,9 @@ export function openBook(p, tries = 0) {
     form.button("§2Spawn a Player\n§8Plays survival forever", "textures/items/bone");
     form.button("§8Status", "textures/items/paper");
     form.button("§5Replays\n§8Watch any of them again", "textures/items/ender_eye");
+    form.button("§6Scoreboard\n§8Most kills · biggest clans", "textures/items/diamond_sword");
+    form.button(`§0Settings\n§8Clans: ${clansEnabled() ? "§2on" : "§4off"}`, "textures/items/redstone_dust");
+    form.button("§2Spawn my Friend AI\n§8Follows and protects you", "textures/items/emerald");
     form
         .show(p)
         .then((r) => {
@@ -82,8 +87,52 @@ export function openBook(p, tries = 0) {
             showStatus(p, 0);
         if (i === RUN_GOALS.length + 3)
             showReplays(p, 0);
+        if (i === RUN_GOALS.length + 4)
+            showScores(p, 0);
+        if (i === RUN_GOALS.length + 5)
+            showSettings(p, 0);
+        if (i === RUN_GOALS.length + 6) {
+            startPlayer(p, true);
+            tell(p, "§aYour Friend is on its way. §7It stays within 45 blocks of you, protects you, hands you its diamonds and iron (throw some back and it keeps those), builds you a house with a bed, and always comes back if it dies. Throw it anything as a gift.");
+        }
     })
         .catch(() => undefined);
+}
+/** Most kills (players and bots killed), and the clans by size. */
+function showScores(p, tries) {
+    const kills = killBoard(10);
+    const clansNow = clanBoard();
+    const body = "§l§6Most kills§r\n" +
+        (kills.length ? kills.map((k, n) => `§e${n + 1}. §f${k.name}§7 — ${k.kills} kill${k.kills === 1 ? "" : "s"} §8(${k.mobs} mobs)`).join("\n") : "§7Nobody has killed anyone yet.") +
+        "\n\n§l§6Biggest clans§r\n" +
+        (clansNow.length ? clansNow.map((c, n) => `§e${n + 1}. ${c.name}§7 — ${c.members} member${c.members === 1 ? "" : "s"}${c.fallen ? " §4(fallen)" : ""}`).join("\n") : "§7No clans yet.");
+    new ActionFormData().title("§l§6Scoreboard").body(body).button("§0Back").show(p).then((r) => {
+        if (r.canceled) {
+            if (r.cancelationReason === FormCancelationReason.UserBusy)
+                showLater(p, showScores, tries);
+            return;
+        }
+        openBook(p);
+    }).catch(() => undefined);
+}
+/** Clans on/off: off = every Player bot just survives on its own (no clans, no pairs, no teams). */
+function showSettings(p, tries) {
+    const on = clansEnabled();
+    new ActionFormData()
+        .title("§l§0Settings")
+        .body(`Clans are ${on ? "§2ON" : "§4OFF"}§r.\n\n§7Off: Player bots don't form clans, pair up or team up — they just survive as long as they can.`)
+        .button(on ? "§4Turn clans off" : "§2Turn clans on")
+        .button("§0Back")
+        .show(p).then((r) => {
+        if (r.canceled) {
+            if (r.cancelationReason === FormCancelationReason.UserBusy)
+                showLater(p, showSettings, tries);
+            return;
+        }
+        if (r.selection === 0)
+            setClansEnabled(!on);
+        openBook(p);
+    }).catch(() => undefined);
 }
 function showStatus(p, tries) {
     const lines = statusLines().filter((l) => l.includes("[speedrunner]") || l.includes("[player]"));

@@ -117,6 +117,15 @@ export const CFG = {
     CLAN_RECRUIT_RANGE: 200, // day 1: how far a chief walks to ask someone
     CLAN_BASE_SPACING: 100, // a base has to be this far from every other clan's base spot
     CLAN_LEASH: 150, // members never go further than this from their base (and are home by night)
+    BUILDER_RANGE: 50, // ...builders only work (and fetch materials) this close to it
+    MINER_RANGE: 300, // ...miners go this far
+    MINER_IRON: 64, // a working miner brings in at least this much iron a day...
+    MINER_DIAMONDS: 15, // ...and this many diamonds (with an iron pickaxe)
+    CLAN_TITHE: 0.15, // members put this share of their ores into the clan chest
+    CLANLESS_AGGRO: 0.15, // chance a clanless bot picks a fight with a bot within 15 blocks...
+    CLANLESS_TEMPER_EVERY: 600, // ...checked every 30 seconds
+    CLANLESS_ASK_RANGE: 500, // once a day a clanless bot walks to the closest clan base this close and asks to join
+    STASH_RANGE: 400, // clans this close to a diamond stash go for it
     CLAN_BASE_MIN_WOOD: 20, // logs within 16 blocks: good enough (it looks at most 2 hops further)
     CLAN_AGGRO: 15, // day 3: attack enemy clan members this close
     CLAN_COMPETE: 24, // ...or this close when both are harvesting (fighting over resources)
@@ -134,6 +143,11 @@ export const CFG = {
     CLAN_GOLEM_IRON: 36, // iron ingots from the clan chest per golem
     CASTLE_RADIUS: 14, // castle walls: a square 29 blocks across around the keep
     BUILD_REACH: 7, // builders place blocks this far away
+    // ---- Player bots ----
+    SURFACE_TICKS: 12000, // 10 minutes on the surface...
+    UNDERGROUND_TICKS: 18000, // ...then up to 15 underground, and around again
+    ANIMAL_RANGE: 15, // they go after animals this close (food)
+    FRIEND_RANGE: 45, // a Friend stays this close to its player (it digs/builds its way back)
     // ---- Hostile mobs ----
     MOB_RANGE: 15, // kills every hostile mob within this distance (animals are left alone)
     // ---- Items on the ground ----
@@ -155,7 +169,8 @@ export const CFG = {
     ASTAR_FINISH: 12, // a new goal waits this many ticks for the current search to finish
     BREACH_RANGE: 20, // pathing keeps failing this close to the player → tunnel straight at them
     MAX_DROP: 3,
-    BRIDGE_COST: 0.8, // extra path cost per bridged block (low: it bridges straight across ravines and gaps)
+    BRIDGE_COST: 2.5, // extra path cost per bridged block: it walks around or down/up a dip when that's
+    // reasonable, and only bridges real gaps (a wide ravine, water, lava) — never out into thin air
     PILLAR_COST: 2.0, // path cost of one block of pillaring up
     MAX_BREAK_TICKS: 240,
 };

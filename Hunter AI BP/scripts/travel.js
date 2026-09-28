@@ -133,7 +133,8 @@ export function travelTo(rt, dest, key, opts = {}) {
         wp = { x: pos.x + (dest.x - pos.x) * k, y: pos.y + clamp(dest.y - pos.y, -6, 6), z: pos.z + (dest.z - pos.z) * k };
         leg = `${key}:${Math.round(wp.x / 6)},${Math.round(wp.z / 6)}`;
         radius = 4;
-        lo = -10;
+        // (any ground down in a valley counts: otherwise it built a bridge out to a spot in mid-air)
+        lo = -24;
         hi = 10;
     }
     // (the goal is tested on block centres: keep it a bit inside `r` so "there" really is within r)

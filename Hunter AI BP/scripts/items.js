@@ -124,8 +124,31 @@ export const RUN_PLAN_IRON = [
     T("pickaxe", 3), T("sword", 3), { kind: "bucket" }, { kind: "fill" }, { kind: "shield" }, { kind: "fns" }, { kind: "bow" },
 ];
 export const RUN_PLAN_DIAMOND = [
-    T("pickaxe", 4), T("sword", 4), A("chest", 4), A("legs", 4), A("helmet", 4), A("feet", 4),
+    T("pickaxe", 4), T("sword", 4), A("chest", 4), A("legs", 4), A("helmet", 4), A("feet", 4), T("axe", 4), T("shovel", 4),
 ];
+/** Diamond gear, in the order it's worth making, with its cost in diamonds. */
+const DIAMOND_ORDER = [
+    ["sword", 2], ["pickaxe", 3], ["chest", 8], ["legs", 7], ["helmet", 5], ["feet", 4], ["axe", 3], ["shovel", 1],
+];
+/**
+ * Diamonds in the bag (mined, looted, or off someone it killed) go straight into diamond gear —
+ * best piece first. `spare` = how many of them it may use (default: all). Returns what it made.
+ */
+export function diamondUpgrade(s, spare) {
+    let have = Math.min(s.inv["minecraft:diamond"] ?? 0, spare ?? Number.POSITIVE_INFINITY);
+    const made = [];
+    for (const [slot, cost] of DIAMOND_ORDER) {
+        if (s.gear[slot] >= 4 || have < cost)
+            continue;
+        s.gear[slot] = 4;
+        have -= cost;
+        s.inv["minecraft:diamond"] -= cost;
+        if (s.inv["minecraft:diamond"] <= 0)
+            delete s.inv["minecraft:diamond"];
+        made.push(slot);
+    }
+    return made;
+}
 export function goalDone(goal, g) {
     switch (goal.kind) {
         case "fns":

@@ -347,7 +347,7 @@ export function chaseMode(rt, p) {
         // far away: head their way in chunks
         const k = 24 / dh;
         const wp = { x: pos.x + (pl.x - pos.x) * k, y: pos.y + clamp(pl.y - pos.y, -8, 8), z: pos.z + (pl.z - pos.z) * k };
-        rt.mover.go(rt, goalNear(wp, 3, -6, 6), `wp:${Math.round(wp.x / 4)},${Math.round(wp.z / 4)}`, { speed: CFG.RUN_SPEED, weight });
+        rt.mover.go(rt, goalNear(wp, 3, -24, 6), `wp:${Math.round(wp.x / 4)},${Math.round(wp.z / 4)}`, { speed: CFG.RUN_SPEED, weight });
     }
     else {
         const pf = feetCell(pl);

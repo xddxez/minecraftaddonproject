@@ -14,6 +14,8 @@ import { ScanJob } from "./scan.js";
 import { inv, stoneCount } from "./session.js";
 import { mateOf, stayWithMate } from "./team.js";
 import { clanEnemy, clanHome, clanIdle, clanTalk, clanTask } from "./clans.js";
+import { friendIdle, friendTask } from "./friend.js";
+import { CFG } from "./config.js";
 import { engageRunner } from "./sessions.js";
 import { travelTo } from "./travel.js";
 import { alive, blockIdAt, center, dist, distH, dlog, face, now } from "./util.js";
@@ -74,7 +76,13 @@ export function lifeTask(rt, foe, recover) {
     // a clan chief is talking to it (asking it to join)
     if (clanTalk(rt))
         return;
+    // a player's Friend: its player comes first (close by, protected, handed the diamonds and iron)
+    if (friendTask(rt))
+        return;
     if (recover(rt))
+        return;
+    // animals within 15 blocks: food
+    if (huntAnimals(rt))
         return;
     // its job in the clan (chief, guard, builder, miner, assassin)
     if (clanTask(rt))
@@ -122,19 +130,22 @@ export function lifeTask(rt, foe, recover) {
     if (s.clan !== undefined && ironReady && Math.min(g.helmet, g.chest, g.legs, g.feet) >= 3 && outfitTask(rt))
         return;
     // a 50-block skyscraper next to its house
-    if (H?.built && L.raided && s.clan === undefined && towerTask(rt, s.home))
+    if (H?.built && L.raided && s.clan === undefined && !s.friendOf && towerTask(rt, s.home))
         return;
     // a wolf, whenever it has bones and there's one around (bones: from skeletons)
     if (tameTask(rt))
         return;
     // a pillager outpost: it keeps an eye out for one; once it has iron gear, it raids it
-    if (!L.raided && s.clan === undefined) {
+    if (!L.raided && s.clan === undefined && !s.friendOf) {
         outpostLook(rt);
         // (full iron armor, an iron sword and a shield at least: pillagers hit hard)
         const raidReady = g.sword >= 3 && g.shield && Math.min(g.helmet, g.chest, g.legs, g.feet) >= 3;
         if (L.outpost && raidReady && outpostTask(rt))
             return;
     }
+    // 10 minutes on the surface, then up to 15 underground, and around again
+    if (surfaceCycle(rt))
+        return;
     // 2) gear (diamonds!)
     task(rt, "gearing up");
     if (workStep(rt, foe, runnerPlan))
@@ -150,7 +161,96 @@ export function lifeTask(rt, foe, recover) {
     // 6) adventures: long trips out and back, mining diamonds in between (clan members stay at their base)
     if (s.clan !== undefined && clanIdle(rt))
         return;
+    if (s.friendOf && friendIdle(rt))
+        return; // (a Friend doesn't go off exploring: it stays with its player)
     adventureTask(rt, H);
+}
+// ---------------------------------------------------------------- the surface / underground cycle
+function inSurfaceTime(s) {
+    let t;
+    try {
+        t = world.getAbsoluteTime();
+    }
+    catch {
+        t = now();
+    }
+    let h = 0;
+    for (let i = 0; i < s.id.length; i++)
+        h = (h * 31 + s.id.charCodeAt(i)) % 100000;
+    const loop = CFG.SURFACE_TICKS + CFG.UNDERGROUND_TICKS;
+    return (t + h * 97) % loop < CFG.SURFACE_TICKS;
+}
+/**
+ * Surface time (10 minutes of every 25): it comes up out of any mine and does surface things; mining
+ * for iron, gold and diamonds waits for the underground part of the cycle. True while it's busy with that.
+ */
+function surfaceCycle(rt) {
+    const s = rt.s;
+    if (s.friendOf || s.clanRole === "miner" || !inSurfaceTime(s))
+        return false;
+    const t = now();
+    const surf = surfaceAt(rt);
+    if (surf !== undefined && surf > rt.e.location.y + 6) {
+        task(rt, "heading up to the surface for a while");
+        if (travelTo(rt, { x: rt.e.location.x, y: surf, z: rt.e.location.z }, "surface-cycle", { r: 4, dy: 3 }) !== "failed")
+            return true;
+    }
+    if (t < (rt.surfPlanAt ?? 0))
+        return !!rt.surfBusy && surfaceWork(rt);
+    rt.surfPlanAt = t + 100;
+    const plan = runnerPlan(s, stationNear(rt, "table"), stationNear(rt, "furnace"), t);
+    rt.surfBusy = plan.t === "gather" && (plan.res === "iron" || plan.res === "diamond" || plan.res === "gold");
+    return rt.surfBusy && surfaceWork(rt);
+}
+/** Up top, waiting for underground time: wood for later. */
+function surfaceWork(rt) {
+    task(rt, "surface time: chopping wood");
+    workTick(rt, { t: "gather", res: "log", count: 16 }, undefined);
+    return true;
+}
+// ---------------------------------------------------------------- animals (food)
+const ANIMALS = ["minecraft:cow", "minecraft:pig", "minecraft:sheep", "minecraft:chicken", "minecraft:rabbit", "minecraft:mooshroom"];
+/** An animal within 15 blocks gets hunted (one every half minute or so: food, leather, wool). */
+function huntAnimals(rt) {
+    const t = now();
+    const L = rt.s.life;
+    if (rt.prey) {
+        const m = world.getEntity(rt.prey.id);
+        if (m && alive(m) && t - rt.prey.since < 300) {
+            task(rt, `hunting a ${m.typeId.replace("minecraft:", "")}`);
+            const r = fightMob(rt, m, { crit: false, lostAfter: 200, crystals: false });
+            if (r === "fighting")
+                return true;
+        }
+        rt.prey = undefined;
+        L.lastHunt = t;
+        return false;
+    }
+    if (t % 20 !== 0 || t - (L.lastHunt ?? -9999) < 600)
+        return false;
+    // (knights don't leave their chief's side for a cow; nobody wanders off hunting on a raid)
+    if (rt.s.clanRole === "knight" || rt.talk || rt.recruit)
+        return false;
+    let best;
+    let bd = CFG.ANIMAL_RANGE;
+    try {
+        for (const type of ANIMALS) {
+            for (const m of rt.e.dimension.getEntities({ type, location: rt.e.location, maxDistance: CFG.ANIMAL_RANGE })) {
+                const d = dist(m.location, rt.e.location);
+                if (d < bd) {
+                    bd = d;
+                    best = m;
+                }
+            }
+        }
+    }
+    catch {
+        return false;
+    }
+    if (!best)
+        return false;
+    rt.prey = { id: best.id, since: t };
+    return true;
 }
 function bagHeavy(s) {
     const n = Object.values(s.inv).reduce((a, b) => a + b, 0);

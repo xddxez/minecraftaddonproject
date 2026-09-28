@@ -1,5 +1,5 @@
 import { EquipmentSlot, system, world } from "@minecraft/server";
-import { setBlocking } from "./actions.js";
+import { setBlocking, setKnocked } from "./actions.js";
 import { startTeabag } from "./emote.js";
 import { defendMate } from "./team.js";
 import { strayGhost } from "./replay.js";
@@ -10,12 +10,37 @@ import { markPlayerChest } from "./chests.js";
 import { BOOK_ID, CFG, ENTITY_ID, PLAYER_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
+import { onOwnerHurt } from "./friend.js";
+import { recordKill } from "./scores.js";
 import { clanPhase, clanStatusLines, onBaseSnowball, onChiefInteract, onClanHurt, setBaseForNearestChief, setClanPhase } from "./clans.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
 import { allRuntimes, engageRunner, getGlobalGoal, giveBook, isHunterEntity, isRunnerEntity, loadSessions, onHunterDied, onPlayerTowered, reconcile, reconcileAll, rtForEntityId, setRunnerGoal, skipToTier, startHunt, startPlayer, startRunner, statusLines, stopAll, tickAll, welcomePlayer, requestFromPlayers, } from "./sessions.js";
 import { isDebug, now, peaceful, setDebug, sound } from "./util.js";
+// ---------------------------------------------------------------- the book on first join
+world.afterEvents.playerSpawn.subscribe((ev) => {
+    if (!ev.initialSpawn)
+        return;
+    const p = ev.player;
+    try {
+        if (p.getDynamicProperty("hunter:got_book") === true)
+            return;
+        system.runTimeout(() => {
+            try {
+                giveBook(p);
+                p.setDynamicProperty("hunter:got_book", true);
+                p.sendMessage("§7You got the §bHunter AI book§7: settings (clans on/off), a Friend AI of your own, the scoreboard and more. §8(use it to open)");
+            }
+            catch {
+                /* ignore */
+            }
+        }, 40);
+    }
+    catch {
+        /* ignore */
+    }
+});
 // ---------------------------------------------------------------- lifecycle
 world.afterEvents.entitySpawn.subscribe((ev) => {
     if (isHunterEntity(ev.entity))
@@ -76,6 +101,15 @@ world.afterEvents.entityDie.subscribe((ev) => {
     catch {
         return;
     }
+    // the scoreboard: who killed it (a real player or one of the bots)
+    try {
+        const k = ev.damageSource.damagingEntity;
+        const who = !k ? undefined : isPlayer(k) ? k.name : isHunterEntity(k) ? rtForEntityId(k.id)?.s.name : undefined;
+        recordKill(who, type === "minecraft:player" || type === ENTITY_ID || type === RUNNER_ID || type === PLAYER_ID);
+    }
+    catch {
+        /* ignore */
+    }
     if (type === ENTITY_ID || type === RUNNER_ID || type === PLAYER_ID) {
         onHunterDied(dead);
         return;
@@ -124,11 +158,18 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         if (!rt)
             return;
         rt.lastHurt = t;
-        rt.knockUntil = t + 8; // let knockback play out
+        // let the knockback play out like it does for a player (nothing steers it until it lands)
+        rt.knockUntil = t + 10;
+        if (src)
+            setKnocked(hurt.id, t + 10);
         if (src && src.typeId === "minecraft:iron_golem")
             onGolemHitHunter(rt, src);
         // a player or a Hunter hit the Speedrunner (sword, arrow, anything): it fights back
-        if (rt.s.kind !== "hunter" && (isPlayer(src) || src?.typeId === ENTITY_ID))
+        // (a Friend never fights its own player)
+        if (rt.s.friendOf && src?.id === rt.s.friendOf) {
+            /* its player: no hard feelings */
+        }
+        else if (rt.s.kind !== "hunter" && (isPlayer(src) || src?.typeId === ENTITY_ID))
             engageRunner(rt, src);
         // a hostile mob hit it: that one gets dealt with
         else if (src && !isPlayer(src) && !isHunterEntity(src))
@@ -141,6 +182,9 @@ world.afterEvents.entityHurt.subscribe((ev) => {
             onClanHurt(rt, src);
         return;
     }
+    // a real player got hurt: their Friend goes for whoever did it
+    if (src && isPlayer(hurt))
+        onOwnerHurt(hurt, src);
     if (src && isHunterEntity(src)) {
         const rt = rtForEntityId(src.id);
         if (rt) {

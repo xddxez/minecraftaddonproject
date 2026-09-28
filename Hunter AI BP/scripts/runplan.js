@@ -121,6 +121,27 @@ export function runnerPlan(s, tableNear, furnaceNear, t, restock) {
     const goal = firstRunGoal(s, t);
     if (goal && goal.kind === "fill")
         return { t: "fill_bucket" };
+    // The order every Player and Speedrunner goes in:
+    //   30 wood → wooden tools → stone tools → 30 coal → iron pickaxe → more iron → diamonds (full set + tools)
+    const g = s.gear;
+    if (g.pickaxe < 1 && !s.woodDone) {
+        const wood = logCount(s) + Math.floor(plankCount(s) / 4);
+        if (wood < 30)
+            return { t: "gather", res: "log", count: 30 - wood };
+        s.woodDone = true;
+    }
+    if (g.pickaxe === 2 && !s.coalDone) {
+        const coal = inv(s, COAL);
+        if (coal < 30)
+            return { t: "gather", res: "coal", count: 30 - coal };
+        s.coalDone = true;
+    }
+    if (g.pickaxe === 3 && g.sword >= 3 && !s.ironDone) {
+        const iron = inv(s, INGOT) + inv(s, RAW_IRON);
+        if (iron < 24)
+            return { t: "gather", res: "iron", count: 24 - iron };
+        s.ironDone = true;
+    }
     if (s.stocking && !tableNear && !furnaceNear)
         return { t: "gather", res: "dirt", count: CFG.STOCKPILE_TARGET - blocks };
     if (!goal)

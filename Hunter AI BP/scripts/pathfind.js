@@ -234,6 +234,11 @@ export class PathJob {
             cur = par;
         }
         steps.reverse();
+        // a path that doesn't get all the way there never ends out on a half-built bridge or pillar
+        // (that's what left bots standing on a lone block in mid-air): cut it back to solid ground
+        if (!reached)
+            while (steps.length > 0 && (steps[steps.length - 1].kind === BRIDGE || steps[steps.length - 1].kind === PILLAR))
+                steps.pop();
         this.path = steps;
     }
     /** Feet and head cell both open air (no digging, no water). */
@@ -341,18 +346,15 @@ export class PathJob {
                     this.push(nx, y + 1, nz, g + 1.6 + headroom + a + b, UP, used, n.k);
             }
         }
-        // diagonal steps (walking, or bridging diagonally across a gap) — only where the body fits past
-        // both corners without digging, so it never clips a corner
+        // diagonal walking — only where the body fits past both corners without digging, so it never
+        // clips a corner (no diagonal bridging: that's what had it building out into thin air)
         for (const [dx, dz] of DIAGS) {
             const nx = x + dx;
             const nz = z + dz;
             if (!this.open2(nx, y, nz) || !this.open2(x + dx, y, z) || !this.open2(x, y, z + dz))
                 continue;
-            const fc = v.cls(nx, y - 1, nz);
-            if (standable(fc))
+            if (standable(v.cls(nx, y - 1, nz)))
                 this.push(nx, y, nz, g + 1.414, WALK, used, n.k);
-            else if (canPlace && (fc === AIR || fc === PASS || fc === WATER))
-                this.push(nx, y, nz, g + 1.414 + CFG.BRIDGE_COST, BRIDGE, used + 1, n.k);
         }
         // dig straight down
         if (floorC === SOLID && this.opts.canDig && !this.lavaNear(x, y - 1, z)) {
