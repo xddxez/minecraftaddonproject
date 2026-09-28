@@ -115,8 +115,9 @@ export const CFG = {
     CLAN_ASK_AGAIN: 24000, // that chief leaves a bot that said no alone for a day
     CLAN_LEFT_ALONE: 6000, // ...and every chief for 5 minutes
     CLAN_RECRUIT_RANGE: 200, // day 1: how far a chief walks to ask someone
-    CLAN_BASE_SPACING: 150, // bases at least this far apart
-    CLAN_BASE_MIN_WOOD: 30, // logs within 24 blocks for a good base spot
+    CLAN_BASE_SPACING: 100, // a base has to be this far from every other clan's base spot
+    CLAN_LEASH: 150, // members never go further than this from their base (and are home by night)
+    CLAN_BASE_MIN_WOOD: 20, // logs within 16 blocks: good enough (it looks at most 2 hops further)
     CLAN_AGGRO: 15, // day 3: attack enemy clan members this close
     CLAN_COMPETE: 24, // ...or this close when both are harvesting (fighting over resources)
     KNIGHT_RANGE: 10, // knights never further than this from the chief
@@ -125,6 +126,10 @@ export const CFG = {
     EXILE_GRACE: 1200, // an exile has a minute to leave before its old clan attacks
     SPY_TRUST: 24000, // a spy waits a full day inside before going for the chief
     TRAP_TNT: 5, // TNT a trapper puts under an enemy chest
+    CLAN_RAID_ARMOR: 1, // raids only when EVERY member wears a full set of at least this (1 leather, 3 iron)
+    CLAN_RAID_DROP: 50, // raiders are teleported this far from the enemy base, then walk in
+    CLAN_RAID_TIME: 3600, // a raid lasts 3 minutes at most
+    CLAN_RAID_EVERY: 12000, // 10 minutes between raids
     CLAN_GOLEMS: 2, // iron golem guards per clan (they only fight on day 3)
     CLAN_GOLEM_IRON: 36, // iron ingots from the clan chest per golem
     CASTLE_RADIUS: 14, // castle walls: a square 29 blocks across around the keep

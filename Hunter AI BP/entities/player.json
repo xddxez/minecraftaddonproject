@@ -316,6 +316,27 @@
             "event": "hunter:golem_alert"
           }
         ]
+      },
+      "minecraft:interact": {
+        "interactions": [
+          {
+            "on_interact": {
+              "filters": {
+                "all_of": [
+                  {
+                    "test": "is_family",
+                    "subject": "other",
+                    "value": "player"
+                  }
+                ]
+              },
+              "event": "hunter:talked_to",
+              "target": "self"
+            },
+            "interact_text": "action.interact.talk",
+            "swing": true
+          }
+        ]
       }
     },
     "events": {
@@ -378,7 +399,8 @@
             "hunter:skin_alex"
           ]
         }
-      }
+      },
+      "hunter:talked_to": {}
     }
   }
 }

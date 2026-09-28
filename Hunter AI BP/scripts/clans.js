@@ -42,12 +42,14 @@ export const ROLE_LABEL = { chief: "Chief", knight: "Knight", miner: "Miner", bu
 const ROLE_ORDER = ["miner", "builder", "knight", "miner", "builder", "knight", "trapper", "spy", "builder"];
 const MAX_ROLE = { spy: 1, knight: 3, trapper: 2 };
 /** Warnings: how much a job has to get done in 5 minutes. */
-const JOB_TARGET = { miner: 20, builder: 12, knight: 60, spy: 1, trapper: 1 };
+const JOB_TARGET = { miner: 20, builder: 12, knight: 40, spy: 1, trapper: 1 };
 const DIG_STAGES = ["bunker", "tunnels", "mine"];
-const BUILD_STAGES = ["walls", "towers", "keep", "houses", "skyscraper"];
+const BUILD_STAGES = ["keep", "walls", "towers", "houses", "skyscraper"];
+const HALL_STAGES = ["hall"];
 const STAGE_LABEL = {
     bunker: "the underground bunker", tunnels: "the living tunnels", mine: "the mine",
     walls: "the castle walls", towers: "the corner towers", keep: "the keep", houses: "the houses", skyscraper: "a skyscraper",
+    hall: "the community hall",
 };
 const STONE_BUILD = ["minecraft:cobblestone", "minecraft:stone_bricks", "minecraft:cobbled_deepslate", "minecraft:stone", "minecraft:blackstone",
     "minecraft:andesite", "minecraft:diorite", "minecraft:granite", "minecraft:tuff", "minecraft:deepslate", "minecraft:mossy_cobblestone"];
@@ -103,6 +105,15 @@ function save() {
 }
 function mark() {
     dirty = true;
+}
+function isNight() {
+    try {
+        const t = world.getTimeOfDay();
+        return t >= 13000 && t < 23000;
+    }
+    catch {
+        return false;
+    }
 }
 export function clanPhase() {
     load();
@@ -423,10 +434,38 @@ export function clanTask(rt) {
         decorate(rt, c);
     if (armorFromChest(rt, c))
         return true;
+    // on a raid: march with the chief, then fight at the enemy base
+    if (c.raid && s.clanRole !== "chief" && s.clanRole !== "spy" && raidMember(rt, c))
+        return true;
+    const onMission = (s.clanRole === "spy" || s.clanRole === "trapper") && W.phase === 3;
     // day 2: everyone gathers at the chief until the base is picked, then goes there
-    if (W.phase >= 2 && s.clanRole !== "chief" && !(s.clanRole === "spy" && W.phase === 3)) {
+    if (W.phase >= 2 && s.clanRole !== "chief" && !onMission) {
         if (!c.base && followChief(rt, c, 12, "gathering at the chief"))
             return true;
+    }
+    if (c.base && !c.raid && !onMission && c.base.dim === rt.e.dimension.id) {
+        const d = distH(rt.e.location, c.base);
+        // back home by night
+        if (isNight()) {
+            const H = clanHome(s);
+            const mid = H ? { x: H.x + 3.5, y: H.y + 1, z: H.z + 3.5 } : c.base;
+            if (dist(rt.e.location, mid) > 4) {
+                task(rt, "heading home for the night");
+                if (travelTo(rt, mid, "clan-night", { r: 3, dy: 3 }) !== "failed")
+                    return true;
+            }
+            task(rt, "home for the night");
+            holdStill(rt);
+            return true;
+        }
+        // never more than 150 blocks from the base
+        if (d > CFG.CLAN_LEASH || (rt.leashBack && d > CFG.CLAN_LEASH - 30)) {
+            rt.leashBack = true;
+            task(rt, "too far from the base — heading back");
+            travelTo(rt, c.base, "clan-leash", { r: 10, dy: 8 });
+            return true;
+        }
+        rt.leashBack = false;
     }
     switch (s.clanRole) {
         case "chief":
@@ -499,6 +538,9 @@ export function clanIdle(rt) {
             return true;
         return false;
     }
+    // everybody pitches in on the community hall (every other minute; the rest of the time: wood)
+    if (rt.s.gear.pickaxe >= 1 && Math.floor(now() / 1200) % 2 === 0 && workOps(rt, c, "hall"))
+        return true;
     return harvestTask(rt, c);
 }
 /** Harvest near the base and bring it home (logs first). */
@@ -532,6 +574,10 @@ function chiefTask(rt, c) {
     // day 2 without a base: finding one comes first
     if (W.phase >= 2 && !c.base)
         return baseSearch(rt, c);
+    if (c.raid)
+        return raidLead(rt, c);
+    if (W.phase === 3 && raidReady(c) && now() - (c.lastRaid ?? 0) > CFG.CLAN_RAID_EVERY)
+        startRaid(rt, c);
     // day 1: recruit (anywhere); later only people who come by the base
     if (recruitTask(rt, c))
         return true;
@@ -644,15 +690,17 @@ function recruitTask(rt, c) {
     return true;
 }
 /**
- * Day 2: gather everyone, then look for a base: at least 150 blocks from every other clan base,
- * with lots of wood close by. It walks on until it finds one (settling for the best it saw after a while).
+ * Day 2: gather everyone (a minute at most), then settle quickly: right here if it's above ground and
+ * at least CLAN_BASE_SPACING blocks from every other clan's base spot (other chiefs don't count),
+ * otherwise walk straight away from the closest base until it is. It glances around for a spot with
+ * more trees on the way, but never keeps the clan waiting on that. (Stuck? a player can set it with
+ * the chief's snowball, or /scriptevent hunter:setbase.)
  */
 function baseSearch(rt, c) {
     const s = rt.s;
     const t = now();
     const e = rt.e;
-    const S = (rt.baseSearch = rt.baseSearch ?? { since: t, tries: 0 });
-    // wait up to a minute for everyone to gather
+    const S = (rt.baseSearch = rt.baseSearch ?? { since: t, legs: 0 });
     if (!S.gathered) {
         const far = membersOf(c).filter((m) => {
             if (m.id === s.id || m.clanRole === "spy")
@@ -668,93 +716,67 @@ function baseSearch(rt, c) {
         }
         return true;
     }
-    if (e.dimension.id !== "minecraft:overworld")
+    if (e.dimension.id !== "minecraft:overworld") {
+        task(rt, "needs to be in the overworld to pick a base");
         return false;
+    }
     if (S.to) {
-        task(rt, "looking for a base");
-        const st = travelTo(rt, S.to, `basesearch:${S.tries}`, { r: 6, dy: 12 });
-        if (st === "moving" && t - S.legSince < 1800)
+        task(rt, "looking for a base spot");
+        const st = travelTo(rt, S.to, `basesearch:${S.legs}`, { r: 5, dy: 16 });
+        if (st === "moving" && t - S.legSince < 1200)
             return true;
-        S.to = undefined;
+        S.to = undefined; // (arrived, stuck, or took too long: decide from wherever it got to)
     }
-    if (!e.isOnGround)
-        return true;
     const here = { x: Math.floor(e.location.x), y: Math.floor(e.location.y), z: Math.floor(e.location.z) };
-    // too close to another base: head away from it
-    let near;
-    let nd = Number.POSITIVE_INFINITY;
-    for (const o of clans.values()) {
-        if (o.id === c.id || !o.base || o.base.dim !== e.dimension.id)
-            continue;
-        const d = distH(o.base, here);
-        if (d < nd) {
-            nd = d;
-            near = o.base;
-        }
-    }
-    if (near && nd < CFG.CLAN_BASE_SPACING) {
-        const dx = here.x - near.x;
-        const dz = here.z - near.z;
+    const near = closestBase(c, here, e.dimension.id);
+    if (near && near.d < CFG.CLAN_BASE_SPACING) {
+        // too close to another clan's spot: head straight away from it (a little past the limit)
+        const dx = here.x - near.b.x;
+        const dz = here.z - near.b.z;
         const len = Math.hypot(dx, dz) || 1;
-        const step = CFG.CLAN_BASE_SPACING - nd + 24;
-        S.to = { x: here.x + (dx / len) * step, y: here.y, z: here.z + (dz / len) * step };
+        const a = Math.atan2(dz, dx) + (len < 1 ? Math.random() * 6.28 : (Math.random() - 0.5) * 0.5);
+        const step = CFG.CLAN_BASE_SPACING - near.d + 12;
+        S.to = { x: here.x + Math.cos(a) * step, y: here.y, z: here.z + Math.sin(a) * step };
         S.legSince = t;
-        S.tries++;
+        S.legs++;
+        if (S.legs > 12) {
+            say(`<${s.name}> I can't find a spot for our base — someone help me pick one! (right-click me)`);
+            S.legs = 0;
+        }
         return true;
     }
-    // far enough: how much wood is around?
+    // far enough: one look for a spot with more trees close by (never more than two hops)
     const wood = woodAround(e.dimension, here);
-    if (!S.best || wood > S.best.wood)
-        S.best = { ...here, wood };
-    // (the best spot so far may have become too close to a base that went up meanwhile)
-    if (S.best && !spacedOut(c, S.best, e.dimension.id)) {
-        S.best = { ...here, wood };
-        S.tries = Math.min(S.tries, 10);
-    }
-    if (wood >= CFG.CLAN_BASE_MIN_WOOD || S.tries >= 16) {
-        const at = wood >= CFG.CLAN_BASE_MIN_WOOD ? here : S.best;
-        if (at !== here && distH(at, here) > 6) {
-            S.to = at;
-            S.legSince = t;
-            S.tries = 99;
-            return true;
-        }
-        settleBase(rt, c, at, wood);
-        rt.baseSearch = undefined;
+    if (wood < CFG.CLAN_BASE_MIN_WOOD && (S.hops ?? 0) < 2 && t - S.since < 4800) {
+        S.hops = (S.hops ?? 0) + 1;
+        const a = Math.random() * Math.PI * 2;
+        S.to = { x: here.x + Math.cos(a) * 32, y: here.y, z: here.z + Math.sin(a) * 32 };
+        S.legSince = t;
         return true;
     }
-    // not enough trees: keep going (roughly the same way, away from the other clans)
-    let a = S.dirA;
-    if (a === undefined) {
-        let ax = 0;
-        let az = 0;
-        for (const o of clans.values()) {
-            if (o.id === c.id || !o.base || o.base.dim !== e.dimension.id)
-                continue;
-            const d = Math.max(1, distH(o.base, here));
-            ax += (here.x - o.base.x) / d;
-            az += (here.z - o.base.z) / d;
-        }
-        a = ax === 0 && az === 0 ? Math.random() * Math.PI * 2 : Math.atan2(az, ax);
-    }
-    S.dirA = a + (Math.random() - 0.5) * 0.6;
-    S.to = { x: here.x + Math.cos(S.dirA) * 48, y: here.y, z: here.z + Math.sin(S.dirA) * 48 };
-    S.legSince = t;
-    S.tries++;
+    if (!settleBase(c, e.dimension, here, s.name, wood))
+        return true;
+    rt.baseSearch = undefined;
+    teleportAll(c, rt);
     return true;
 }
-function spacedOut(c, at, dimId) {
-    for (const o of clans.values())
-        if (o.id !== c.id && o.base && o.base.dim === dimId && distH(o.base, at) < CFG.CLAN_BASE_SPACING)
-            return false;
-    return true;
+function closestBase(c, at, dimId) {
+    let best;
+    for (const o of clans.values()) {
+        if (o.id === c.id || !o.base || o.base.dim !== dimId)
+            continue;
+        const d = distH(o.base, at);
+        if (!best || d < best.d)
+            best = { b: o.base, d };
+    }
+    return best;
 }
 let logTypes;
 function woodAround(dim, at) {
     logTypes = logTypes ?? knownBlockTypes(LOG_BLOCKS);
     let n = 0;
     try {
-        const vol = new BlockVolume({ x: at.x - 24, y: at.y - 4, z: at.z - 24 }, { x: at.x + 24, y: at.y + 20, z: at.z + 24 });
+        const vol = new BlockVolume({ x: at.x - 16, y: at.y - 4, z: at.z - 16 }, { x: at.x + 16, y: at.y + 16, z: at.z + 16 });
         const list = dim.getBlocks(vol, { includeTypes: logTypes }, true);
         for (const _ of list.getBlockLocationIterator())
             n++;
@@ -764,13 +786,29 @@ function woodAround(dim, at) {
     }
     return n;
 }
-function settleBase(rt, c, at, wood) {
-    const dim = rt.e.dimension;
-    const gy = groundY(dim, at.x, at.z, at.y);
-    if (gy === undefined)
-        return;
-    c.base = { x: at.x, y: gy + 1, z: at.z, dim: dim.id };
-    // a double chest and a crafting table (inside where the keep goes up)
+/**
+ * Put the base down at a spot (always on the surface there, never underground). False (with a message
+ * to `tell`) if it's too close to another clan's base.
+ */
+function settleBase(c, dim, at, who, wood, tell) {
+    const near = closestBase(c, at, dim.id);
+    if (near && near.d < CFG.CLAN_BASE_SPACING) {
+        tell?.(`§cToo close to another clan's base (${Math.round(near.d)} blocks) — it has to be ${CFG.CLAN_BASE_SPACING} away.`);
+        return false;
+    }
+    let top;
+    try {
+        top = dim.getTopmostBlock({ x: at.x, z: at.z });
+    }
+    catch {
+        top = undefined;
+    }
+    const gy = groundY(dim, at.x, at.z, top ? top.y : at.y);
+    if (gy === undefined) {
+        tell?.("§cThat spot isn't loaded yet.");
+        return false;
+    }
+    c.base = { x: Math.floor(at.x), y: gy + 1, z: Math.floor(at.z), dim: dim.id };
     const B = c.base;
     const chest = { x: B.x + 2, y: B.y, z: B.z + 2 };
     const chest2 = { x: B.x + 2, y: B.y, z: B.z + 3 };
@@ -785,8 +823,109 @@ function settleBase(rt, c, at, wood) {
     }
     c.chest = chest;
     c.chest2 = chest2;
-    say(`<${rt.s.name}> this is our home — ${clanName(c.id)}§r builds its castle here (${wood} logs around)`);
+    say(`<${who}> this is our home — ${clanName(c.id)}§r builds its castle here${wood !== undefined ? ` (${wood} logs around)` : ""}`);
     mark();
+    return true;
+}
+/** Once per clan, ever: the chief calls every member to it (at the new base). */
+function teleportAll(c, rt) {
+    if (c.teleported)
+        return;
+    c.teleported = true;
+    let n = 0;
+    for (const m of membersOf(c)) {
+        const e = entityOf(m);
+        if (!e || m.id === rt.s.id)
+            continue;
+        try {
+            const a = Math.random() * Math.PI * 2;
+            e.teleport({ x: c.base.x + 0.5 + Math.cos(a) * 3, y: c.base.y + 1, z: c.base.z + 0.5 + Math.sin(a) * 3 }, { dimension: rt.e.dimension });
+            runtimeOf(m.id)?.mover.reset();
+            n++;
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    say(`<${rt.s.name}> everyone, to me! §8(${n} teleported — the chief can only do this once)`);
+    mark();
+}
+// ---------------------------------------------------------------- players setting the base
+const SNOWBALL_NAME = "§ePlace Base Here";
+/** A player right-clicked a chief with no base: they get the snowball that sets it. */
+export function onChiefInteract(p, ent) {
+    load();
+    const rt = rtForEntityId(ent.id);
+    const c = rt ? clanOf(rt.s) : undefined;
+    if (!c || rt.s.clanRole !== "chief")
+        return;
+    if (c.base) {
+        p.sendMessage(`§7${clanName(c.id)}§7 already has its base at ${c.base.x}, ${c.base.y}, ${c.base.z}.`);
+        return;
+    }
+    try {
+        const it = new ItemStack("minecraft:snowball", 1);
+        it.nameTag = SNOWBALL_NAME;
+        it.setLore([`§7${clanName(c.id)}`, `§8clan:${c.id}`]);
+        p.getComponent("minecraft:inventory")?.container?.addItem(it);
+        p.sendMessage(`§7${rt.s.name} gave you a snowball: use it where ${clanName(c.id)}§7 should build its base (stand there and throw it).`);
+        say(`<${rt.s.name}> ${p.name}, show us where to build!`);
+    }
+    catch {
+        /* ignore */
+    }
+}
+/** The player used the chief's snowball: the base goes where they stand. True if it was that snowball. */
+export function onBaseSnowball(p, item) {
+    if (item?.typeId !== "minecraft:snowball" || item.nameTag !== SNOWBALL_NAME)
+        return false;
+    load();
+    const lore = (item.getLore?.() ?? []).join(" ");
+    const m = /clan:(\d+)/.exec(lore);
+    const c = m ? clans.get(Number(m[1])) : undefined;
+    if (!c) {
+        p.sendMessage("§cThat clan doesn't exist any more.");
+        return true;
+    }
+    setBaseAt(c, p, p.location);
+    return true;
+}
+/** /scriptevent hunter:setbase — the closest chief without a base settles where the player stands. */
+export function setBaseForNearestChief(p) {
+    load();
+    let best;
+    let bd = Number.POSITIVE_INFINITY;
+    for (const c of clans.values()) {
+        if (c.base || c.fallen)
+            continue;
+        const ch = chiefOf(c);
+        const e = ch ? entityOf(ch) : undefined;
+        const d = e && e.dimension.id === p.dimension.id ? dist(e.location, p.location) : 1e7;
+        if (d < bd) {
+            bd = d;
+            best = c;
+        }
+    }
+    if (!best) {
+        p.sendMessage("§7Every clan already has a base.");
+        return;
+    }
+    setBaseAt(best, p, p.location);
+}
+function setBaseAt(c, p, loc) {
+    if (c.base) {
+        p.sendMessage(`§7${clanName(c.id)}§7 already has its base.`);
+        return;
+    }
+    const ch = chiefOf(c);
+    const at = { x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z) };
+    if (!settleBase(c, p.dimension, at, ch?.name ?? "Chief", undefined, (msg) => p.sendMessage(msg)))
+        return;
+    const crt = ch ? runtimeOf(ch.id) : undefined;
+    if (crt) {
+        crt.baseSearch = undefined;
+        teleportAll(c, crt);
+    }
 }
 // ---------------------------------------------------------------- knights
 function knightTask(rt, c) {
@@ -862,6 +1001,8 @@ export function clanEnemy(rt) {
             continue;
         const d = dist(e.location, rt.e.location);
         let r = CFG.CLAN_AGGRO;
+        if (c.raid?.target === x.clan)
+            r = CFG.CLAN_COMPETE; // (on a raid against them)
         if ((c.hunt?.[x.id] ?? 0) > t)
             r = 64; // (a caught spy gets hunted down)
         else if (busy && xrt && (t - (xrt.harvesting ?? -999) < 100 || xrt.gather))
@@ -939,8 +1080,9 @@ function goingHome(rt, c) {
 /** One tick of working through a stage list (the dig track or the build track). */
 function workOps(rt, c, track) {
     const s = rt.s;
-    const T = track === "dig" ? c.dig : c.build;
-    const stages = track === "dig" ? DIG_STAGES : BUILD_STAGES;
+    c.hall = c.hall ?? { stage: 0, i: 0 };
+    const T = track === "dig" ? c.dig : track === "hall" ? c.hall : c.build;
+    const stages = track === "dig" ? DIG_STAGES : track === "hall" ? HALL_STAGES : BUILD_STAGES;
     if (T.stage >= stages.length)
         return false;
     const t = now();
@@ -979,7 +1121,7 @@ function workOps(rt, c, track) {
             T.i++; // (optional bits)
             return true;
         }
-        if (op.item === "planks") {
+        if (op.item === "planks" || isLog(op.item)) {
             if (takeFromChest(rt, c, isLog, 16))
                 return true;
             task(rt, "chopping wood to build with");
@@ -1049,6 +1191,8 @@ function hasMaterial(s, item) {
         return STONE_BUILD.some((id) => inv(s, id) > 0);
     if (item === "planks")
         return planksHave(s) > 0 || Object.keys(s.inv).some((k) => isLog(k) && inv(s, k) > 0);
+    if (isLog(item))
+        return Object.keys(s.inv).some((k) => isLog(k) && inv(s, k) > 0); // (any kind of log will do)
     return inv(s, item) > 0;
 }
 function useMaterial(s, item) {
@@ -1071,6 +1215,10 @@ function useMaterial(s, item) {
         }
         invTake(s, p, 1);
         return p;
+    }
+    if (isLog(item)) {
+        const log = Object.keys(s.inv).find((k) => isLog(k) && inv(s, k) > 0);
+        return log && invTake(s, log, 1) ? log : undefined;
     }
     return invTake(s, item, 1) ? item : undefined;
 }
@@ -1277,7 +1425,7 @@ function stageOps(c, stage) {
         }
         case "houses": {
             // two small wooden houses inside the walls (log corners, plank walls, a door gap, flat roof)
-            for (const [hx, hz] of [[-10, -9], [-10, 4]]) {
+            for (const [hx, hz] of [[-10, -10], [8, 6]]) {
                 for (let x = 0; x < 5; x++)
                     for (let z = 0; z < 5; z++)
                         put(hx + x, 0, hz + z, "planks", true, true);
@@ -1297,6 +1445,34 @@ function stageOps(c, stage) {
                         put(hx + x, 4, hz + z, "planks", true);
                 put(hx + 1, 1, hz + 1, "minecraft:torch", true);
             }
+            break;
+        }
+        case "hall": {
+            // the community hall: 13 × 8, stone floor, log pillars, plank walls with windows, a wide door
+            const x0 = -12;
+            const z0 = 5;
+            const W2 = 13;
+            const D2 = 8;
+            for (let x = 0; x < W2; x++)
+                for (let z = 0; z < D2; z++)
+                    put(x0 + x, 0, z0 + z, "stone", true, true);
+            for (let y = 1; y <= 5; y++)
+                for (let x = 0; x < W2; x++)
+                    for (let z = 0; z < D2; z++) {
+                        const edge = x === 0 || x === W2 - 1 || z === 0 || z === D2 - 1;
+                        if (!edge)
+                            continue;
+                        if (z === 0 && x >= 5 && x <= 7 && y <= 3)
+                            continue; // the doors
+                        const pillar = (x === 0 || x === W2 - 1 || x === 6) && (z === 0 || z === D2 - 1);
+                        const window = y === 3 && !pillar && x % 3 === 1;
+                        put(x0 + x, y, z0 + z, pillar ? "minecraft:oak_log" : window ? "minecraft:glass" : "planks", true);
+                    }
+            for (let x = 0; x < W2; x++)
+                for (let z = 0; z < D2; z++)
+                    put(x0 + x, 6, z0 + z, "planks", true);
+            for (const [x, z] of [[2, 2], [10, 2], [2, 5], [10, 5], [6, 4]])
+                put(x0 + x, 1, z0 + z, "minecraft:torch", true);
             break;
         }
         case "skyscraper": {
@@ -1479,8 +1655,8 @@ function armorFromChest(rt, c) {
 function minerTask(rt, c) {
     const s = rt.s;
     const t = now();
-    if (W.phase < 2 || !c.base)
-        return false; // (day 1: its own life)
+    if (!c.base)
+        return false; // (no base yet: its own life)
     if (s.gear.pickaxe < 1)
         return false;
     if (goingHome(rt, c))
@@ -1501,6 +1677,9 @@ function minerTask(rt, c) {
     }
     // miners dig the bunker, the tunnels and the mine
     if (workOps(rt, c, "dig"))
+        return true;
+    // ...and lend a hand on the community hall now and then
+    if (Math.floor(t / 1200) % 3 === 0 && workOps(rt, c, "hall"))
         return true;
     if (s.gear.pickaxe < 2)
         return false; // (a stone pickaxe for iron first)
@@ -1558,9 +1737,12 @@ function depositOres(rt, c) {
 // ---------------------------------------------------------------- builders
 function builderTask(rt, c) {
     const s = rt.s;
-    if (W.phase < 2 || !c.base || s.gear.pickaxe < 1)
+    if (!c.base || s.gear.pickaxe < 1)
         return false;
     if (goingHome(rt, c))
+        return true;
+    // the keep first, then the community hall, then the rest of the castle
+    if (c.build.stage >= 1 && workOps(rt, c, "hall"))
         return true;
     if (workOps(rt, c, "build"))
         return true;
@@ -1937,6 +2119,112 @@ export function ownClanGolem(s, g) {
         return false;
     }
 }
+// ---------------------------------------------------------------- raids (day 3)
+/** Every member (alive) in a full set of armor — no exceptions — and at least 3 of them. */
+function raidReady(c) {
+    const ms = membersOf(c).filter((m) => m.clanRole !== "spy");
+    if (ms.length < 3 || c.fallen || !c.base)
+        return false;
+    return ms.every((m) => m.respawnAt === undefined && fullArmor(m, CFG.CLAN_RAID_ARMOR));
+}
+/**
+ * The chief calls a raid on the closest enemy base: every raider (all armored) is teleported to ~50
+ * blocks from it, walks up and attacks. Ends when their chief is dead, after 3 minutes, or when
+ * the raiders are nearly all down.
+ */
+function startRaid(rt, c) {
+    let target;
+    let bd = Number.POSITIVE_INFINITY;
+    for (const o of clans.values()) {
+        if (o.id === c.id || !o.base || o.fallen || o.base.dim !== rt.e.dimension.id)
+            continue;
+        const d = distH(o.base, c.base);
+        if (d < bd) {
+            bd = d;
+            target = o;
+        }
+    }
+    if (!target)
+        return;
+    const dim = rt.e.dimension;
+    const a = Math.atan2(c.base.z - target.base.z, c.base.x - target.base.x);
+    const drop = { x: target.base.x + Math.cos(a) * CFG.CLAN_RAID_DROP, z: target.base.z + Math.sin(a) * CFG.CLAN_RAID_DROP };
+    let y = target.base.y;
+    try {
+        y = (dim.getTopmostBlock({ x: Math.floor(drop.x), z: Math.floor(drop.z) })?.y ?? y) + 1;
+    }
+    catch {
+        /* ignore */
+    }
+    c.raid = { target: target.id, since: now(), at: { x: drop.x, y, z: drop.z } };
+    const raiders = membersOf(c).filter((m) => m.clanRole !== "spy");
+    for (const m of raiders) {
+        const e = entityOf(m);
+        if (!e)
+            continue;
+        try {
+            const r = Math.random() * 4;
+            const b = Math.random() * Math.PI * 2;
+            e.teleport({ x: drop.x + Math.cos(b) * r, y: y + 0.5, z: drop.z + Math.sin(b) * r }, { dimension: dim });
+            runtimeOf(m.id)?.mover.reset();
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    say(`§c${rt.s.name} leads ${clanName(c.id)}§c on a raid against ${clanName(target.id)}§c!`);
+    mark();
+}
+function endRaid(c, msg) {
+    c.raid = undefined;
+    c.lastRaid = now();
+    if (msg)
+        say(msg);
+    mark();
+    return false;
+}
+function raidLead(rt, c) {
+    const R = c.raid;
+    const o = clans.get(R.target);
+    const t = now();
+    if (!o || !o.base)
+        return endRaid(c, `§7${clanName(c.id)}§7 called off its raid`);
+    const och = chiefOf(o);
+    if (!och || och.clan !== o.id || o.fallen)
+        return endRaid(c, `§6${clanName(c.id)}§6 won the raid on ${clanName(o.id)}!`);
+    const standing = membersOf(c).filter((m) => m.respawnAt === undefined && entityOf(m)).length;
+    if (t - R.since > CFG.CLAN_RAID_TIME || standing < 2)
+        return endRaid(c, `§7${clanName(c.id)}§7 pulls back from ${clanName(o.id)}`);
+    task(rt, `raiding ${clanName(o.id)}`);
+    travelTo(rt, o.base, `raid:${o.id}`, { r: 4, dy: 6 });
+    return true;
+}
+/** A raider: walks on the enemy base, going for anyone of theirs close by. False when its brain should fight. */
+function raidMember(rt, c) {
+    const o = clans.get(c.raid.target);
+    if (!o?.base || o.base.dim !== rt.e.dimension.id)
+        return false;
+    // an enemy close: fight (the brain takes over once it's engaged)
+    let foe;
+    let bd = CFG.CLAN_COMPETE;
+    for (const x of membersOf(o)) {
+        const e = entityOf(x);
+        if (!e || e.dimension.id !== rt.e.dimension.id)
+            continue;
+        const d = dist(e.location, rt.e.location);
+        if (d < bd) {
+            bd = d;
+            foe = e;
+        }
+    }
+    if (foe) {
+        engageRunner(rt, foe);
+        return false;
+    }
+    task(rt, `raiding ${clanName(o.id)}`);
+    travelTo(rt, o.base, `raid:${o.id}`, { r: 4, dy: 6 });
+    return true;
+}
 // ---------------------------------------------------------------- status
 export function clanStatusLines() {
     load();
@@ -1946,10 +2234,13 @@ export function clanStatusLines() {
         const ms = membersOf(c);
         const dig = c.dig.stage >= DIG_STAGES.length ? "dug out" : `digging ${DIG_STAGES[c.dig.stage]}`;
         const build = c.build.stage >= BUILD_STAGES.length ? "all built" : `building ${BUILD_STAGES[c.build.stage]}`;
-        out.push(`${clanName(c.id)}§7 ${ms.length}/${CFG.CLAN_SIZE}${c.fallen ? " §4(fallen)§7" : ""} | ${c.base ? `base ${c.base.x},${c.base.z} | ${dig}, ${build}` : "no base yet"} | golems ${(c.golems ?? []).length}`);
+        const hall = (c.hall?.stage ?? 0) >= 1 ? "hall done" : "hall " + Math.round(((c.hall?.i ?? 0) / Math.max(1, stageOps(c.base ? c : { ...c, base: { y: 0 } }, "hall").length)) * 100) + "%";
+        out.push(`${clanName(c.id)}§7 ${ms.length}/${CFG.CLAN_SIZE}${c.fallen ? " §4(fallen)§7" : ""} | ${c.base ? `base ${c.base.x},${c.base.y},${c.base.z} | ${dig}, ${build}, ${hall}` : "§cno base yet§7 (right-click the chief for the base snowball)"} | golems ${(c.golems ?? []).length}` +
+            (c.raid ? ` | §craiding ${clanName(c.raid.target)}§7` : "") + (raidReady(c) ? " | raid-ready" : " | not raid-ready (armor)"));
         for (const m of ms) {
             const spy = m.spy?.inside !== undefined ? ` §8(undercover in ${clanName(m.spy.inside)}§8${m.spy.caught ? ", caught" : ""})` : "";
-            out.push(`  §7- §f${m.name}§7 ${ROLE_LABEL[m.clanRole] ?? "?"}${m.warnings ? ` §c${m.warnings}/${CFG.JOB_WARNINGS} warnings§7` : ""}${spy}`);
+            const doing = runtimeOf(m.id)?.runner?.task;
+            out.push(`  §7- §f${m.name}§7 ${ROLE_LABEL[m.clanRole] ?? "?"}${m.warnings ? ` §c${m.warnings}/${CFG.JOB_WARNINGS} warnings§7` : ""}${spy}${doing ? ` §8— ${doing}` : m.respawnAt !== undefined ? " §8— dead" : " §8— not loaded"}`);
         }
     }
     const exiles = players().filter((x) => x.exiledFrom !== undefined && x.clan === undefined);

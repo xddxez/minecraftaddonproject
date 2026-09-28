@@ -10,7 +10,7 @@ import { markPlayerChest } from "./chests.js";
 import { BOOK_ID, CFG, ENTITY_ID, PLAYER_ID, RUNNER_ID } from "./config.js";
 import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
-import { clanPhase, clanStatusLines, onClanHurt, setClanPhase } from "./clans.js";
+import { clanPhase, clanStatusLines, onBaseSnowball, onChiefInteract, onClanHurt, setBaseForNearestChief, setClanPhase } from "./clans.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
@@ -236,6 +236,56 @@ function useBook(p) {
     bookOpenedAt.set(p.id, t);
     openBook(p);
 }
+// the chief's "Place Base Here" snowball, and right-clicking a chief that has no base yet
+world.afterEvents.itemUse.subscribe((ev) => {
+    try {
+        onBaseSnowball(ev.source, ev.itemStack);
+    }
+    catch {
+        /* ignore */
+    }
+});
+const chiefTalk = new Map();
+function talkToChief(p, ent) {
+    const t = now();
+    if (t - (chiefTalk.get(ent.id) ?? -99) < 10)
+        return; // (both events can fire for one click)
+    chiefTalk.set(ent.id, t);
+    onChiefInteract(p, ent);
+}
+world.afterEvents.playerInteractWithEntity?.subscribe((ev) => {
+    try {
+        if (ev.target?.typeId === PLAYER_ID)
+            talkToChief(ev.player, ev.target);
+    }
+    catch {
+        /* ignore */
+    }
+});
+// (older game versions: the bot's own "talked to" event — the closest player did it)
+world.afterEvents.dataDrivenEntityTrigger?.subscribe((ev) => {
+    try {
+        if (ev.eventId !== "hunter:talked_to")
+            return;
+        const e = ev.entity;
+        let best;
+        let bd = 7;
+        for (const pl of world.getAllPlayers()) {
+            if (pl.dimension.id !== e.dimension.id)
+                continue;
+            const d = Math.hypot(pl.location.x - e.location.x, pl.location.y - e.location.y, pl.location.z - e.location.z);
+            if (d < bd) {
+                bd = d;
+                best = pl;
+            }
+        }
+        if (best)
+            talkToChief(best, e);
+    }
+    catch {
+        /* ignore */
+    }
+});
 world.afterEvents.itemUse.subscribe((ev) => {
     if (ev.itemStack?.typeId !== BOOK_ID)
         return;
@@ -354,6 +404,11 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
                 say(`§7Clan phase: Day ${clanPhase()} §8(/scriptevent hunter:phase 1|2|3)`);
             break;
         }
+        case "hunter:setbase":
+            // the closest chief without a base settles right where you stand
+            if (p)
+                setBaseForNearestChief(p);
+            break;
         case "hunter:clans":
             for (const line of clanStatusLines())
                 say(line);

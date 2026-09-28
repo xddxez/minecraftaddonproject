@@ -14,15 +14,16 @@ Requires Minecraft Bedrock **1.21.80+**, `@minecraft/server` 1.19.0 and `@minecr
 Spawn a bunch of Player bots (`/scriptevent hunter:player`) and they play out a 3-day clan cycle:
 
 - **Day 1 — Setup:** up to 5 random clanless bots become chiefs (one per 3 bots). A chief wears a skeleton skull for the rest of the game. Chiefs walk up to clanless bots one at a time and ask them to join (50/50). A bot that says no is left alone for a while, and chiefs never recruit other chiefs. Everyone is neutral.
-- **Day 2 — Gathering:** members gather at their chief, then the chief looks for a base with lots of wood around, at least 150 blocks from every other clan's base. The base becomes the clan's respawn point. Miners dig the underground bunker and tunnels where the clan lives, builders start the castle, and everyone else harvests wood. Still neutral.
-- **Day 3 — War:** clans attack enemy clan members within 15 blocks (24 when they're harvesting the same spot). Golem guards, spies and trappers switch on. Building goes on: castle, houses, then a skyscraper.
+- **Day 2 — Gathering:** members gather at their chief, then the chief settles quickly on a surface spot at least 100 blocks from every other clan's base spot (it prefers spots with trees) and teleports every member to it, once ever. The base is the clan's respawn point; members stay within 150 blocks of it and are home by night. If a chief can't find a spot, right-click it to get a "Place Base Here" snowball and use it where the base should go (or `/scriptevent hunter:setbase`). Miners dig the underground bunker and tunnels where the clan lives, builders start the castle, and everyone else harvests wood. Still neutral.
+- **Day 3 — War:** clans attack enemy clan members within 15 blocks (24 when they're harvesting the same spot). Golem guards, spies and trappers switch on. Building goes on: keep, community hall (everyone pitches in), walls, towers, houses, then a skyscraper. When every member wears a full set of armor, the chief can call a raid: the raiders are teleported 50 blocks from an enemy base, walk in and attack.
 
 Jobs: **knights** (stay within 10 blocks of the chief and defend it), **miners** (iron, diamonds, coal and stone into the clan's double chest; they dig the bunkers), **builders** (walls, towers, keep, houses, skyscraper), **spy** (max 1: poses as a clanless bot, gets recruited by an enemy clan, waits a day, then goes for their chief; if caught, that clan hunts him), **trapper** (5 TNT under an enemy clan's chest, then runs and sets it off). The chief moves people between jobs when something falls behind.
 
 A member that gets nothing done at its job for 5 minutes gets a warning. At 3 warnings it's exiled and has to leave, or its old clan attacks it. Other clans can recruit exiles. Clanless bots trade ores and spare weapons with a clan's chest for iron and gold. Once a chief dies, nobody in that clan respawns any more.
 
 - `/scriptevent hunter:phase 1|2|3` jumps to a day (otherwise it moves on by itself every in-game day; see `CLAN_PHASE` / `CLAN_AUTO_PHASE` in `config.js`).
-- `/scriptevent hunter:clans` shows the phase, every clan's members, jobs and warnings, and the exiles.
+- `/scriptevent hunter:clans` shows the phase, every clan's base and build progress, whether it's raid-ready, each member's job, warnings and what it's doing right now, and the exiles.
+- `/scriptevent hunter:setbase` sets the base of the closest chief that doesn't have one yet, right where you stand.
 
 ## Layout
 
