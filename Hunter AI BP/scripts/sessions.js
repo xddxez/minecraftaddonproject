@@ -15,6 +15,7 @@ import { formatTime, setTransferHook } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL, applyKit, buildingCount, invAdd, newPlayerSession, newRunSession, newSession, resetForRespawn, takeBuildingBlock, } from "./session.js";
 import { dropPreload, ensureArea, isLoaded, preload, removeArea } from "./travel.js";
 import { clanName, onClanDeath } from "./clans.js";
+import { isPaused } from "./admin.js";
 import { alive, blockIdAt, clamp, dist, distH, dlog, face, isDebug, now, sound } from "./util.js";
 const sessions = new Map();
 const runtimes = new Map();
@@ -734,7 +735,7 @@ function tickSession(s, t) {
         runtimes.set(s.id, rt);
     }
     countdownTick(s, t);
-    const frozen = !!s.awaitingKit || (s.startAt !== undefined && t < s.startAt);
+    const frozen = !!s.awaitingKit || (s.startAt !== undefined && t < s.startAt) || isPaused("hunter");
     if (p && !frozen) {
         if (e.dimension.id !== p.dimension.id) {
             // player changed dimension: follow them, landing ~50 blocks away
@@ -1793,7 +1794,7 @@ function tickRunnerSession(s, t) {
     }
     ensureArea(s, e.dimension, e.location);
     countdownTick(s, t);
-    const frozen = s.startAt !== undefined && t < s.startAt;
+    const frozen = (s.startAt !== undefined && t < s.startAt) || isPaused(s.kind);
     const foe = frozen ? undefined : runnerFoe(rt, t);
     if (foe)
         runnerTargets.set(s.id, foe.id);

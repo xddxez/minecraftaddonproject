@@ -6,7 +6,7 @@
     "uuid": "47ce7195-fc60-4018-a4be-b1b4ea396dd8",
     "version": [
       1,
-      8,
+      9,
       0
     ],
     "min_engine_version": [
@@ -21,7 +21,7 @@
       "uuid": "856b25d1-c498-45d8-b123-5d8889b26eed",
       "version": [
         1,
-        8,
+        9,
         0
       ]
     },
@@ -32,7 +32,7 @@
       "entry": "scripts/main.js",
       "version": [
         1,
-        8,
+        9,
         0
       ]
     }
@@ -50,7 +50,7 @@
       "uuid": "ae6861a5-8ee0-4fcc-81c8-a6f06aebd931",
       "version": [
         1,
-        8,
+        9,
         0
       ]
     }

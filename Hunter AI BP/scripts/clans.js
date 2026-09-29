@@ -1,8 +1,12 @@
+import * as MC from "@minecraft/server";
 import { BlockVolume, EntityDamageCause, ItemStack, system, world } from "@minecraft/server";
 import { breakBlock, craftAnim, holdStill, mineTick, swing } from "./actions.js";
+import { inClanZone, setClanZone } from "./doors.js";
 import { AIR, HARD, HAZARD, LOG_BLOCKS, PASS, SOLID, WATER, classify, isLog, knownBlockTypes } from "./blocks.js";
 import { CFG } from "./config.js";
 import { applyGoal } from "./items.js";
+import { myWolf, tameTask } from "./pets.js";
+import { isPaused } from "./admin.js";
 import { allSessions, engageRunner, rtForEntityId, runtimeOf, say } from "./sessions.js";
 import { inv, invAdd, invTake } from "./session.js";
 import { travelTo } from "./travel.js";
@@ -11,7 +15,7 @@ import { alive, blockIdAt, center, dist, distH, dlog, face, now, sound } from ".
 /**
  * Clans of Player bots, played out over a 3-day cycle.
  *
- * Day 1 — setup. Up to 5 unclanned bots become chiefs (skeleton skull on their head, for good). Chiefs
+ * Day 1 — setup. Up to 5 unclanned bots become chiefs (in a full set of iron armor, for good). Chiefs
  *   walk up to unclanned bots one at a time and ask them to join (50/50; a "no" is respected for a
  *   while). Everyone is neutral: no fighting, no golems, no spies or trappers. Clanless bots just live.
  * Day 2 — gathering and settling. Members gather at their chief; the chief looks for a base with lots
@@ -223,8 +227,8 @@ export function setClansEnabled(on) {
 }
 export function clanWorldTick(t) {
     load();
-    if (W.off)
-        return;
+    if (W.off || isPaused("player"))
+        return; // (clans off, or the AI Players are paused: nothing moves on)
     // a new in-game day: next phase
     if (CFG.CLAN_AUTO_PHASE && W.phase < 3 && worldTime() - W.since >= CFG.CLAN_DAY_TICKS)
         setClanPhase(W.phase + 1);
@@ -235,7 +239,16 @@ export function clanWorldTick(t) {
             s.clanRole = undefined;
         }
     }
+    for (const id of [...clanZonesSeen])
+        if (!clans.has(id) || !clans.get(id).base) {
+            setClanZone(id, undefined);
+            clanZonesSeen.delete(id);
+        }
     for (const c of [...clans.values()]) {
+        if (c.base && !clanZonesSeen.has(c.id)) {
+            setClanZone(c.id, baseZone(c.base));
+            clanZonesSeen.add(c.id);
+        }
         const members = ps.filter((x) => x.clan === c.id);
         if (members.length === 0) {
             clans.delete(c.id);
@@ -253,8 +266,13 @@ export function clanWorldTick(t) {
             disciplineTick(c, members, t);
         if (t % 2400 === 0)
             reassignJobs(c, members);
+        if (t % CFG.CLAN_SWAP_EVERY === 0)
+            swapShifts(c, members);
         exileTick(c, t);
         golemTick(c, t);
+        raidTick(c, members);
+        supplyTick(c);
+        pickSaboteur(c, members, t);
     }
     if (W.phase === 1)
         foundClans(ps);
@@ -262,6 +280,15 @@ export function clanWorldTick(t) {
     if (t % 200 === 0)
         mark();
     save();
+}
+const clanZonesSeen = new Set();
+/**
+ * Everything a clan builds and digs (castle, towers, hall, bunker, tunnels and their rooms): nobody's
+ * pathing digs through it or drops pillars / bridges / stray blocks in it.
+ */
+function baseZone(B) {
+    const R = CFG.CASTLE_RADIUS + 3;
+    return { dim: B.dim, x0: B.x - R, x1: B.x + 24, y0: B.y - 14, y1: B.y + 45, z0: B.z - R, z1: B.z + 26 };
 }
 /** Day 1: up to CLAN_MAX random unclanned bots become chiefs (leaving enough people around to recruit). */
 function foundClans(ps) {
@@ -282,6 +309,7 @@ function foundClans(ps) {
     chief.warnings = 0;
     chief.mate = undefined;
     chief.teamRole = undefined;
+    chiefArmor(chief);
     say(`§e${chief.name}§7 is the §6Chief§7 of ${clanName(id)}`);
     mark();
 }
@@ -356,6 +384,27 @@ function reassignJobs(c, members) {
         if (pick)
             setRole(c, pick, "trapper", "you're on TNT duty");
     }
+}
+/** Every 5 minutes knights and miners trade places: everybody takes a turn down the mine. */
+function swapShifts(c, members) {
+    if (c.fallen || W.phase < 2 || !c.base || c.raid)
+        return;
+    const knights = members.filter((m) => m.clanRole === "knight");
+    const miners = members.filter((m) => m.clanRole === "miner");
+    if (knights.length === 0 || miners.length === 0)
+        return;
+    for (const m of knights)
+        m.clanRole = "miner";
+    for (const m of miners)
+        m.clanRole = "knight";
+    for (const m of [...knights, ...miners]) {
+        m.jobProgress = 0;
+        m.jobSince = now();
+        m.armorCarry = undefined;
+    }
+    const ch = chiefOf(c);
+    say(`<${ch?.name ?? "Chief"}> shift change! ${knights.map((m) => m.name).join(", ")} — to the mine. ${miners.map((m) => m.name).join(", ")} — guard me.`);
+    mark();
 }
 // ---------------------------------------------------------------- discipline
 function disciplineTick(c, members, t) {
@@ -433,7 +482,48 @@ export function onClanDeath(s) {
     const c = clanOf(s);
     if (!c || s.clanRole !== "chief" || c.fallen)
         return;
+    const inRaid = !!c.raid || !!underRaid(c);
     fallClan(c, s);
+    if (inRaid)
+        chiefDiedInRaid(c);
+}
+/**
+ * Whoever killed a clan member: another clan's member → that clan is who they raid next (payback).
+ * Called before the death is handled.
+ */
+export function onClanKill(deadId, killer) {
+    load();
+    if (!killer)
+        return;
+    const s = [...allSessions()].find((x) => x.entityId === deadId);
+    const c = s ? clanOf(s) : undefined;
+    if (!c)
+        return;
+    let kc;
+    try {
+        const krt = rtForEntityId(killer.id);
+        kc = krt ? clanOf(krt.s) : killer.typeId === "minecraft:player" ? playerClan(killer.id) : undefined;
+    }
+    catch {
+        return;
+    }
+    if (!kc || kc.id === c.id)
+        return;
+    if (c.vendetta !== kc.id) {
+        c.vendetta = kc.id;
+        say(`§c${clanName(c.id)}§c swears revenge on ${clanName(kc.id)}§c for ${s.name}!`);
+        mark();
+    }
+}
+/** Someone died: whoever a clan was out to get "to the death" is off the hook (and a player's kill streak resets). */
+export function clanForget(id) {
+    load();
+    for (const c of clans.values()) {
+        if (c.avenge?.[id]) {
+            delete c.avenge[id];
+            mark();
+        }
+    }
 }
 function fallClan(c, chief) {
     c.fallen = true;
@@ -475,6 +565,8 @@ export function clanTask(rt) {
         return false; // (clans off / a player's Friend: no clan life at all)
     const c = clanOf(s);
     if (!c) {
+        if (fleeTask(rt))
+            return true;
         clanlessTemper(rt);
         if (exileLeave(rt))
             return true;
@@ -483,8 +575,10 @@ export function clanTask(rt) {
         return tradeTask(rt);
     }
     const t = now();
-    if (t % 100 === s.id.length % 100)
+    if (t % 100 === s.id.length % 100) {
         decorate(rt, c);
+        chiefArmor(s);
+    }
     // the diamond stash (day 3 nights): the clan's miners and trappers go and break in
     if (stashHunter(rt, c) && stashTask(rt, c))
         return true;
@@ -495,6 +589,16 @@ export function clanTask(rt) {
         return true;
     // on a raid: march with the chief, then fight at the enemy base
     if (c.raid && s.clanRole !== "chief" && s.clanRole !== "spy" && raidMember(rt, c))
+        return true;
+    // being raided: everyone up to the surface of the base and into the fight (no hiding in the bunker)
+    const raiders = underRaid(c);
+    if (raiders && !(s.clanRole === "spy" && s.spy?.inside !== undefined) && defendTask(rt, c, raiders))
+        return true;
+    // day 3: the clan's saboteur sneaks into the closest enemy base and empties their chest
+    if (c.saboteur === s.id && sabotageTask(rt, c))
+        return true;
+    // a wolf of its own to fight alongside it
+    if (wolfTask(rt, c))
         return true;
     const onMission = (s.clanRole === "spy" || s.clanRole === "trapper") && W.phase === 3;
     // day 2: everyone gathers at the chief until the base is picked, then goes there
@@ -518,7 +622,8 @@ export function clanTask(rt) {
             return true;
         }
         // never too far from the base: builders 50 blocks, miners 300, everyone else 150
-        const leash = s.clanRole === "builder" ? CFG.BUILDER_RANGE : s.clanRole === "miner" ? CFG.MINER_RANGE : CFG.CLAN_LEASH;
+        // (the chief mines too, and its knights go wherever it goes)
+        const leash = s.clanRole === "builder" ? CFG.BUILDER_RANGE : ["miner", "chief", "knight"].includes(s.clanRole) ? CFG.MINER_RANGE : CFG.CLAN_LEASH;
         if (d > leash || (rt.leashBack && d > leash * 0.8)) {
             rt.leashBack = true;
             task(rt, "too far from the base — heading back");
@@ -548,6 +653,8 @@ function decorate(rt, c) {
     let tag = `${clanName(c.id)} ${s.name}§7 (${ROLE_LABEL[s.clanRole] ?? "Member"})`;
     if (disguised(s) && W.phase === 3)
         tag = s.name; // (just another clanless bot)
+    if ((s.invisUntil ?? 0) > now())
+        tag = ""; // (an invisible trapper shows no name either)
     try {
         if (rt.e.nameTag !== tag)
             rt.e.nameTag = tag;
@@ -556,9 +663,13 @@ function decorate(rt, c) {
         /* ignore */
     }
 }
-/** The chief's mark: a skeleton skull on its head, all game. */
-export function wearsSkull(s) {
-    return s.clanRole === "chief";
+/** A chief always wears (at least) a full set of iron armor. */
+function chiefArmor(s) {
+    if (s.clanRole !== "chief")
+        return;
+    for (const k of ["helmet", "chest", "legs", "feet"])
+        if (s.gear[k] < 3)
+            s.gear[k] = 3;
 }
 function followChief(rt, c, r, label) {
     const ch = chiefOf(c);
@@ -636,26 +747,24 @@ function chiefTask(rt, c) {
         return baseSearch(rt, c);
     if (c.raid)
         return raidLead(rt, c);
-    if (W.phase === 3 && raidReady(c) && now() - (c.lastRaid ?? 0) > CFG.CLAN_RAID_EVERY)
+    if (W.phase === 3 && now() % 100 === 0 && raidReady(c) && raidSlotFree())
         startRaid(rt, c);
     // day 1: recruit (anywhere); later only people who come by the base
     if (recruitTask(rt, c))
         return true;
     if (W.phase === 1)
         return false; // (lives its own life between pitches)
-    // at home: stays around the base
-    if (c.base.dim === rt.e.dimension.id && distH(rt.e.location, c.base) > 20) {
-        task(rt, "heading back to the base");
-        travelTo(rt, c.base, "chief-home", { r: 6, dy: 6 });
+    // armor for its people (a chief with iron / diamonds to spare makes it just like a miner)
+    if (deliverTask(rt, c))
         return true;
-    }
-    return false;
+    // the rest of the time it mines, like a miner (the knights come along)
+    return minerTask(rt, c);
 }
 /** Anyone the chief could ask: clanless (never another chief), not asked lately, not its own exile. */
 function candidate(c, x, t) {
     if (x.friendOf)
         return false; // (a player's Friend is spoken for)
-    if (x.clan !== undefined && !(disguised(x) && x.clan !== c.id && W.phase === 3 && !x.spy.inside))
+    if (x.clan !== undefined && !(disguised(x) && x.clan !== c.id && W.phase === 3 && x.spy.inside === undefined))
         return false;
     if (x.exiledFrom === c.id || (c.declined[x.id] ?? 0) > t || (x.leftAloneUntil ?? 0) > t)
         return false;
@@ -885,6 +994,8 @@ function settleBase(c, dim, at, who, wood, tell) {
     }
     c.chest = chest;
     c.chest2 = chest2;
+    setClanZone(c.id, baseZone(c.base));
+    clanZonesSeen.add(c.id);
     say(`<${who}> this is our home — ${clanName(c.id)}§r builds its castle here${wood !== undefined ? ` (${wood} logs around)` : ""}`);
     mark();
     return true;
@@ -914,15 +1025,103 @@ function teleportAll(c, rt) {
 }
 // ---------------------------------------------------------------- players setting the base
 const SNOWBALL_NAME = "§ePlace Base Here";
-/** A player right-clicked a chief with no base: they get the snowball that sets it. */
+// ---------------------------------------------------------------- real players in clans
+/** The clan a real player belongs to (undefined: none). */
+export function playerClan(pid) {
+    load();
+    for (const c of clans.values())
+        if (c.players?.[pid])
+            return c;
+    return undefined;
+}
+const STREAK_DP = "hunter:streak";
+function streakOf(p) {
+    try {
+        const v = p.getDynamicProperty(STREAK_DP);
+        return typeof v === "number" ? v : 0;
+    }
+    catch {
+        return 0;
+    }
+}
+/** A real player's kills since they last died: every kill makes a chief likelier to take them in. */
+export function addKillStreak(p) {
+    try {
+        p.setDynamicProperty(STREAK_DP, streakOf(p) + 1);
+    }
+    catch {
+        /* ignore */
+    }
+}
+export function resetKillStreak(p) {
+    try {
+        p.setDynamicProperty(STREAK_DP, 0);
+    }
+    catch {
+        /* ignore */
+    }
+}
+export function joinChance(p) {
+    return Math.min(0.95, CFG.PLAYER_JOIN_BASE + CFG.PLAYER_JOIN_PER_KILL * streakOf(p));
+}
+export function addPlayerToClan(c, p) {
+    for (const o of clans.values())
+        if (o.players?.[p.id])
+            delete o.players[p.id];
+    c.players = c.players ?? {};
+    c.players[p.id] = { name: p.name };
+    if (c.avenge?.[p.id])
+        delete c.avenge[p.id];
+    try {
+        p.nameTag = `${clanName(c.id)} ${p.name}`;
+    }
+    catch {
+        /* ignore */
+    }
+    say(`§b${p.name}§7 joined ${clanName(c.id)}§7!`);
+    mark();
+}
+export function removePlayerFromClan(p) {
+    const c = playerClan(p.id);
+    if (!c)
+        return false;
+    delete c.players[p.id];
+    try {
+        p.nameTag = p.name;
+    }
+    catch {
+        /* ignore */
+    }
+    say(`§7${p.name} left ${clanName(c.id)}§7.`);
+    mark();
+    return true;
+}
+const asked = new Map();
+/**
+ * A real player right-clicked a chief: they ask to join (the more kills since their last death, the
+ * likelier a yes). Sneaking + right-click on a chief with no base: the snowball that sets it.
+ */
 export function onChiefInteract(p, ent) {
     load();
     const rt = rtForEntityId(ent.id);
     const c = rt ? clanOf(rt.s) : undefined;
     if (!c || rt.s.clanRole !== "chief")
         return;
-    if (c.base) {
-        p.sendMessage(`§7${clanName(c.id)}§7 already has its base at ${c.base.x}, ${c.base.y}, ${c.base.z}.`);
+    const mine = playerClan(p.id);
+    let sneaking = false;
+    try {
+        sneaking = p.isSneaking;
+    }
+    catch {
+        sneaking = false;
+    }
+    if (!sneaking || c.base) {
+        if (mine?.id === c.id)
+            p.sendMessage(`§7You're in ${clanName(c.id)}§7 (${membersOf(c).length} bots${c.base ? `, base at ${c.base.x}, ${c.base.y}, ${c.base.z}` : ", no base yet — sneak + right-click me for the base snowball"}).`);
+        else if (mine)
+            p.sendMessage(`§7You're already in ${clanName(mine.id)}§7.`);
+        else
+            askChief(p, rt, c);
         return;
     }
     try {
@@ -936,6 +1135,33 @@ export function onChiefInteract(p, ent) {
     catch {
         /* ignore */
     }
+}
+function askChief(p, rt, c) {
+    const t = now();
+    const key = `${p.id}:${c.id}`;
+    if (t - (asked.get(key) ?? -99999) < 600) {
+        p.sendMessage(`§7${rt.s.name} already answered you — ask again in a bit.`);
+        return;
+    }
+    asked.set(key, t);
+    say(`<${p.name}> ${rt.s.name}, can I join ${clanName(c.id)}§r?`);
+    if (c.fallen || membersOf(c).length + Object.keys(c.players ?? {}).length >= CFG.CLAN_SIZE) {
+        say(`<${rt.s.name}> we can't take anyone in right now, ${p.name}`);
+        return;
+    }
+    if (c.avenge?.[p.id]?.toDeath || c.enemies[p.id]) {
+        say(`<${rt.s.name}> after what you did? Never.`);
+        return;
+    }
+    const chance = joinChance(p);
+    rt.talk = { with: "", until: t + 60 };
+    if (Math.random() < chance) {
+        say(`<${rt.s.name}> welcome aboard, ${p.name}`);
+        addPlayerToClan(c, p);
+        sound(rt.e.dimension, "random.levelup", rt.e.location, 0.5, 1.3);
+    }
+    else
+        say(`<${rt.s.name}> not today, ${p.name} §8(${Math.round(chance * 100)}% — every kill since your last death helps)`);
 }
 /** The player used the chief's snowball: the base goes where they stand. True if it was that snowball. */
 export function onBaseSnowball(p, item) {
@@ -1051,12 +1277,33 @@ export function clanEnemy(rt) {
     if (!c || (s.clanRole === "spy" && W.phase === 3 && s.spy && !s.spy.caught))
         return undefined;
     const t = now();
+    // whoever attacked one of us: everybody goes for them while they're within 50 blocks of the base
+    // (someone who wrecked the base or its chests: to the death, wherever they go)
+    const avenger = avengeTarget(rt, c);
+    if (avenger)
+        return avenger;
     const busy = t - (rt.harvesting ?? -999) < 100 || !!rt.gather;
+    const raiders = underRaid(c);
     let best;
     let bd = Number.POSITIVE_INFINITY;
+    // real players in an enemy clan (day 3)
+    if (W.phase === 3) {
+        for (const p of world.getAllPlayers()) {
+            const pc = playerClan(p.id);
+            if (!pc || pc.id === c.id || p.dimension.id !== rt.e.dimension.id)
+                continue;
+            const d = dist(p.location, rt.e.location);
+            if (d <= CFG.CLAN_AGGRO && d < bd) {
+                bd = d;
+                best = p;
+            }
+        }
+    }
     for (const x of players()) {
         if (!enemyOf(c, x))
             continue;
+        if ((x.invisUntil ?? 0) > t)
+            continue; // (an invisible trapper: nobody sees it)
         const xrt = runtimeOf(x.id);
         const e = xrt && alive(xrt.e) ? xrt.e : undefined;
         if (!e || e.dimension.id !== rt.e.dimension.id)
@@ -1065,6 +1312,8 @@ export function clanEnemy(rt) {
         let r = CFG.CLAN_AGGRO;
         if (c.raid?.target === x.clan)
             r = CFG.CLAN_COMPETE; // (on a raid against them)
+        if (raiders && x.clan === raiders.id)
+            r = 64; // (raiding us: all of them, with everything we've got)
         if ((c.hunt?.[x.id] ?? 0) > t)
             r = 64; // (a caught spy gets hunted down)
         else if (busy && xrt && (t - (xrt.harvesting ?? -999) < 100 || xrt.gather))
@@ -1076,9 +1325,59 @@ export function clanEnemy(rt) {
     }
     return best;
 }
+/** The closest attacker the clan is avenging (see onClanHurt), or undefined. */
+function avengeTarget(rt, c) {
+    if (!c.avenge)
+        return undefined;
+    const t = now();
+    let best;
+    let bd = Number.POSITIVE_INFINITY;
+    for (const [id, A] of Object.entries(c.avenge)) {
+        if (!A.toDeath && (A.until < t || A.until - t > 24000)) {
+            delete c.avenge[id];
+            continue;
+        }
+        let e;
+        try {
+            e = world.getEntity(id);
+        }
+        catch {
+            e = undefined;
+        }
+        if (!alive(e)) {
+            if (!A.toDeath)
+                delete c.avenge[id];
+            continue;
+        }
+        const pc = e.typeId === "minecraft:player" ? playerClan(e.id) : undefined;
+        if (pc?.id === c.id || e.dimension.id !== rt.e.dimension.id) {
+            continue;
+        }
+        const anchor = c.base && c.base.dim === e.dimension.id ? c.base : A.at;
+        if (!A.toDeath && anchor && distH(e.location, anchor) > CFG.CLAN_DEFEND_RANGE) {
+            delete c.avenge[id]; // (they got away: 50 blocks from the base)
+            continue;
+        }
+        const d = dist(e.location, rt.e.location);
+        if (d < (A.toDeath ? 160 : 100) && d < bd) {
+            bd = d;
+            best = e;
+        }
+    }
+    return best;
+}
+/** Mark someone the whole clan goes after (toDeath: until they die, wherever they are). */
+function avenge(c, src, at, toDeath = false) {
+    c.avenge = c.avenge ?? {};
+    const old = c.avenge[src.id];
+    c.avenge[src.id] = { until: now() + 2400, at: { x: at.x, y: at.y, z: at.z }, toDeath: toDeath || !!old?.toDeath };
+    if (!old)
+        mark();
+}
 /**
- * Someone hit a clan member: it hits back (bots from other clans only on day 3), knights jump in when
- * it's the chief, and a spy that hits anybody of the clan it's hiding in is caught.
+ * Someone hit a clan member: it hits back (bots from other clans only on day 3), and the whole clan goes
+ * after the attacker until they're 50 blocks from the base; a spy that hits anybody of the clan it's
+ * hiding in is caught.
  */
 export function onClanHurt(rt, src) {
     const s = rt.s;
@@ -1106,6 +1405,8 @@ export function onClanHurt(rt, src) {
     const o = srt?.s;
     if (o && o.clan === c.id)
         return; // (friendly fire)
+    if (isPlayer && playerClan(src.id)?.id === c.id)
+        return; // (a clanmate — a real player in the clan)
     // a spy hiding in this clan just showed its hand
     if (o?.spy?.inside === c.id && !o.spy.caught) {
         o.spy.caught = true;
@@ -1122,16 +1423,67 @@ export function onClanHurt(rt, src) {
     engageRunner(rt, src);
     if (s.clanRole === "chief")
         c.chiefHitBy = { id: src.id, at: t };
+    avenge(c, src, rt.e.location);
+    rallyAgainst(c, src, rt.e.location, s.id);
+}
+/** Everybody in the clan (close enough to matter) turns on `src` — while it's within 50 of the base. */
+function rallyAgainst(c, src, at, except) {
+    const anchor = c.base && c.base.dim === src.dimension.id ? c.base : at;
+    if (distH(src.location, anchor) > CFG.CLAN_DEFEND_RANGE && !c.avenge?.[src.id]?.toDeath)
+        return;
     for (const m of membersOf(c)) {
-        if (m.id === s.id)
+        if (m.id === except || (m.clanRole === "spy" && m.spy?.inside !== undefined))
             continue;
         const mrt = runtimeOf(m.id);
-        if (!mrt || !alive(mrt.e) || mrt.e.dimension.id !== rt.e.dimension.id)
+        if (!mrt || !alive(mrt.e) || mrt.e.dimension.id !== src.dimension.id)
             continue;
-        const d = dist(mrt.e.location, rt.e.location);
-        if (d <= CFG.CLAN_AGGRO || (s.clanRole === "chief" && m.clanRole === "knight" && d <= 32))
+        if (dist(mrt.e.location, src.location) <= 100)
             engageRunner(mrt, src);
     }
+}
+/** A real player in a clan got hurt: the clan goes for whoever did it (just like for its bots). */
+export function onClanPlayerHurt(p, src) {
+    load();
+    const c = playerClan(p.id);
+    if (!c || !src || src.id === p.id)
+        return;
+    try {
+        const srt = rtForEntityId(src.id);
+        if (srt ? srt.s.clan === c.id : src.typeId !== "minecraft:player" || playerClan(src.id)?.id === c.id)
+            return; // (mobs: not a clan matter; clanmates: an accident)
+    }
+    catch {
+        return;
+    }
+    avenge(c, src, p.location);
+    rallyAgainst(c, src, p.location);
+}
+/**
+ * A real player broke part of a clan's base (its chests, the castle, the hall): that clan hunts them
+ * down, to the death. (Bots can't: nobody's pathing digs or builds inside a base any more.)
+ */
+const PROPERTY = ["chest", "crafting_table", "cobblestone", "stone_bricks", "planks", "glass", "torch", "oak_log", "furnace", "door"];
+export function onBaseBlockBroken(p, dimId, loc, typeId) {
+    load();
+    const id = inClanZone(dimId, loc.x, loc.y, loc.z);
+    const c = id === undefined ? undefined : clans.get(id);
+    if (!c || c.fallen || playerClan(p.id)?.id === c.id)
+        return;
+    if (!PROPERTY.some((k) => typeId.includes(k)))
+        return;
+    const was = !!c.avenge?.[p.id]?.toDeath;
+    avenge(c, p, loc, true);
+    if (!was) {
+        say(`§c${p.name} wrecked part of ${clanName(c.id)}§c's base — they're hunting you down!`);
+        try {
+            p.sendMessage(`§c${clanName(c.id)}§c won't stop until you're dead.`);
+        }
+        catch {
+            /* ignore */
+        }
+        mark();
+    }
+    rallyAgainst(c, p, loc);
 }
 // ---------------------------------------------------------------- building (miners dig, builders build)
 function goingHome(rt, c) {
@@ -1207,13 +1559,16 @@ function workOps(rt, c, track) {
     }
     const eye = rt.e.getHeadLocation();
     const reach = op.kind === "dig" ? 5 : CFG.BUILD_REACH;
-    if (dist(eye, center(cell)) > reach) {
-        // low blocks: from the ground; high ones (towers, the skyscraper): it climbs up next to them
-        const high = op.kind === "place" && op.g && op.y > 5;
+    // high blocks (towers, the skyscraper): built from the ground right next to them, scaffold-style —
+    // no pillars of junk left all over the base
+    const high = op.kind === "place" && op.g && op.y > 5;
+    const far = high ? distH(eye, center(cell)) > 4 : dist(eye, center(cell)) > reach;
+    if (far) {
         const to = op.kind === "dig" ? { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 }
-            : high ? { x: cell.x + 0.5, y: cell.y - 2, z: cell.z + 0.5 }
-                : op.g ? { x: cell.x + 0.5, y: cell.y - op.y + 1, z: cell.z + 0.5 } : { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 };
-        const st = travelTo(rt, to, `${track}:${T.stage}:${Math.floor(T.i / 8)}`, { r: op.kind === "dig" ? 2 : 3, dy: op.kind === "dig" || high ? 3 : 8 });
+            : op.g ? { x: cell.x + 0.5, y: cell.y - op.y + 1, z: cell.z + 0.5 } : { x: cell.x + 0.5, y: cell.y, z: cell.z + 0.5 };
+        // (inside the base it walks through what's already dug — the tunnels come out straight — and
+        // never digs its own way or drops blocks to get there)
+        const st = travelTo(rt, to, `${track}:${T.stage}:${Math.floor(T.i / 8)}`, { r: op.kind === "dig" ? 2 : 3, dy: op.kind === "dig" ? 3 : high ? op.y + 2 : 8, canDig: false, noPlace: true });
         // (can't get there, or there but still out of reach: skip that block after a while)
         const stuck = st === "failed" || st === "arrived";
         if (stuck && (rt.buildFails = (rt.buildFails ?? 0) + 1) > (st === "failed" ? 6 : 100)) {
@@ -1566,6 +1921,14 @@ function stageOps(c, stage) {
             break;
         }
     }
+    // the bunker and the tunnels are dug outward from their entrance, a whole column at a time (top
+    // down): every block is next to what's already open, so it's dug from inside — straight and tidy
+    const entry = { bunker: [6, -3], tunnels: [7, 10] }[stage];
+    if (entry) {
+        const d = (o) => Math.abs(o.x - entry[0]) + Math.abs(o.z - entry[1]);
+        const digs = ops.filter((o) => o.kind === "dig").sort((a, b) => d(a) - d(b) || a.x - b.x || a.z - b.z || b.y - a.y);
+        ops = [...digs, ...ops.filter((o) => o.kind !== "dig")];
+    }
     opsCache.set(key, ops);
     return ops;
 }
@@ -1686,7 +2049,10 @@ function armorFromChest(rt, c) {
         rt.armorCheckAt = t + 200;
         return false;
     }
-    const slot = ["chest", "legs", "helmet", "feet"].find((k) => g[k] < 3);
+    // (armor is the miners' job: they make it and bring it round — members only help themselves when
+    // the clan has nobody mining)
+    const armorers = membersOf(c).some((m) => m.clanRole === "miner" || m.clanRole === "chief");
+    const slot = armorers ? undefined : ["chest", "legs", "helmet", "feet"].find((k) => g[k] < 3);
     const wantSword = g.sword < 4;
     if (!slot && !wantSword) {
         rt.armorCheckAt = t + 1200;
@@ -1720,6 +2086,125 @@ function armorFromChest(rt, c) {
     rt.armorCheckAt = t + 40;
     return true;
 }
+// ---------------------------------------------------------------- armor, made by the miners and brought round
+const ARMOR_SLOTS = ["chest", "legs", "helmet", "feet"];
+/**
+ * Who needs what next: the chief first, then whoever wears the least. Iron for anyone missing a piece
+ * of iron, then diamond once everybody is in iron. Returns { m, slot, tier } or undefined.
+ */
+function armorNeed(c, have) {
+    const ms = membersOf(c).filter((m) => m.respawnAt === undefined && m.clanRole !== "spy");
+    const worn = (m) => ARMOR_SLOTS.reduce((a, k) => a + m.gear[k], 0);
+    ms.sort((a, b) => (b.clanRole === "chief" ? 1 : 0) - (a.clanRole === "chief" ? 1 : 0) || worn(a) - worn(b));
+    for (const tier of [3, 4]) {
+        const mat = tier === 3 ? have.iron : have.dia;
+        for (const m of ms) {
+            const slot = ARMOR_SLOTS.find((k) => m.gear[k] < tier && ARMOR_COST[k] <= mat);
+            if (slot && !ms.some((o) => o.armorFor?.sid === m.id && o.armorFor.slot === slot))
+                return { m, slot, tier };
+        }
+    }
+    return undefined;
+}
+/**
+ * A miner (or the chief) makes armor out of iron and diamonds — its own and the clan chest's — then
+ * walks it over to whoever needs it and hands it to them. True while busy with that.
+ */
+function deliverTask(rt, c) {
+    const s = rt.s;
+    const t = now();
+    if (!c.base || c.base.dim !== rt.e.dimension.id || W.phase < 2)
+        return false;
+    const A = s.armorFor;
+    if (A) {
+        const to = [...allSessions()].find((x) => x.id === A.sid);
+        const te = to && to.clan === c.id ? entityOf(to) : undefined;
+        if (!to || to.clan !== c.id || t - A.since > 3600) {
+            // (they left or it took too long: it wears it itself if that's better)
+            s.gear[A.slot] = Math.max(s.gear[A.slot], A.tier);
+            s.armorFor = undefined;
+            return false;
+        }
+        if (to.gear[A.slot] >= A.tier) {
+            s.armorFor = undefined; // (they already got one)
+            invAdd(s, A.tier === 4 ? "minecraft:diamond" : "minecraft:iron_ingot", ARMOR_COST[A.slot]);
+            return false;
+        }
+        if (to.id === s.id) {
+            s.gear[A.slot] = A.tier;
+            s.armorFor = undefined;
+            sound(rt.e.dimension, A.tier === 4 ? "armor.equip_diamond" : "armor.equip_iron", rt.e.location, 0.9, 1);
+            return true;
+        }
+        if (!te || te.dimension.id !== rt.e.dimension.id)
+            return false; // (dead or away: it carries it until they're back)
+        const piece = `${A.tier === 4 ? "diamond" : "iron"} ${A.slot === "chest" ? "chestplate" : A.slot === "legs" ? "leggings" : A.slot === "feet" ? "boots" : "helmet"}`;
+        if (dist(rt.e.location, te.location) > 3) {
+            task(rt, `bringing ${to.name} an ${piece}`);
+            progress(s, 0.01);
+            travelTo(rt, te.location, `armor-to:${to.id}:${Math.floor(te.location.x / 4)},${Math.floor(te.location.z / 4)}`, { r: 2.5, dy: 3 });
+            return true;
+        }
+        holdStill(rt);
+        try {
+            face(rt.e, te.getHeadLocation());
+        }
+        catch {
+            /* ignore */
+        }
+        swing(rt);
+        to.gear[A.slot] = Math.max(to.gear[A.slot], A.tier);
+        sound(rt.e.dimension, A.tier === 4 ? "armor.equip_diamond" : "armor.equip_iron", te.location, 0.9, 1);
+        say(`<${s.name}> here ${to.name}, an ${piece} for you`);
+        s.armorFor = undefined;
+        progress(s, 6);
+        mark();
+        return true;
+    }
+    if (t < (rt.armorLookAt ?? 0))
+        return false;
+    rt.armorLookAt = t + 200;
+    // what it has: raw iron smelts right away (it has a furnace at the base), plus the chest
+    const cons = distH(rt.e.location, c.base) <= 64 ? containers(rt.e.dimension, c) : [];
+    const chestIron = chestCount(cons, (id) => id === "minecraft:iron_ingot");
+    const chestDia = chestCount(cons, (id) => id === "minecraft:diamond");
+    const myIron = inv(s, "minecraft:iron_ingot") + inv(s, "minecraft:raw_iron");
+    const myDia = inv(s, "minecraft:diamond");
+    const need = armorNeed(c, { iron: myIron + chestIron, dia: myDia + chestDia });
+    if (!need)
+        return false;
+    const cost = ARMOR_COST[need.slot];
+    const item = need.tier === 4 ? "minecraft:diamond" : "minecraft:iron_ingot";
+    const mine = need.tier === 4 ? myDia : myIron;
+    if (mine < cost) {
+        // (not enough on it: the rest comes out of the clan chest)
+        if (!atChest(rt, c, "fetching iron and diamonds to make armor")) {
+            rt.armorLookAt = t; // (keep walking there)
+            return true;
+        }
+        const got = chestTake(containers(rt.e.dimension, c), (id) => id === item, cost - mine);
+        invAdd(s, item, got[item] ?? 0);
+        sound(rt.e.dimension, "random.chestopen", center(c.chest), 0.7, 1);
+    }
+    if (need.tier === 3) {
+        const raw = Math.min(inv(s, "minecraft:raw_iron"), Math.max(0, cost - inv(s, "minecraft:iron_ingot")));
+        if (raw > 0) {
+            invTake(s, "minecraft:raw_iron", raw);
+            invAdd(s, "minecraft:iron_ingot", raw);
+        }
+    }
+    if (inv(s, item) < cost)
+        return true;
+    invTake(s, item, cost);
+    s.armorFor = { sid: need.m.id, slot: need.slot, tier: need.tier, since: t };
+    craftAnim(rt);
+    swing(rt);
+    holdStill(rt);
+    sound(rt.e.dimension, "random.anvil_use", rt.e.location, 0.6, 1.1);
+    task(rt, `making armor for ${need.m.name}`);
+    dlog(`${s.name} made a ${need.tier === 4 ? "diamond" : "iron"} ${need.slot} for ${need.m.name}`);
+    return true;
+}
 // ---------------------------------------------------------------- miners
 function minerTask(rt, c) {
     const s = rt.s;
@@ -1731,6 +2216,9 @@ function minerTask(rt, c) {
     if (goingHome(rt, c))
         return true;
     minerQuota(rt);
+    // armor for the clan comes before more ore
+    if (deliverTask(rt, c))
+        return true;
     // the bag's full: smelt and store
     const stone = STONE_BUILD.reduce((a, id) => a + inv(s, id), 0);
     const raw = inv(s, "minecraft:raw_iron") + inv(s, "minecraft:iron_ingot");
@@ -1952,6 +2440,7 @@ function trapperTask(rt, c) {
             if (!o || !o.chest || o.id === c.id)
                 return minerTask(rt, c);
             T.target = o.id;
+            invisibility(rt, o);
             task(rt, `sneaking up on ${clanName(o.id)}§r's chest`);
             if (dist(rt.e.location, center(o.chest)) > 3) {
                 travelTo(rt, { x: o.chest.x - 1.5, y: o.chest.y, z: o.chest.z + 0.5 }, `trap:${o.id}`, { r: 2, dy: 2 });
@@ -2025,6 +2514,154 @@ function trapperTask(rt, c) {
         }
     }
     return false;
+}
+/**
+ * Within 50 blocks of the enemy base the trapper goes invisible for 30 seconds (then it has to wait
+ * 15 minutes before it can do that again).
+ */
+function invisibility(rt, o) {
+    const s = rt.s;
+    const t = now();
+    if ((s.invisReadyAt ?? 0) - t > CFG.TRAP_INVIS_COOLDOWN)
+        s.invisReadyAt = t; // (the world was reloaded: clocks start over)
+    if (t < (s.invisReadyAt ?? 0) || !o.base || distH(rt.e.location, o.base) > CFG.TRAP_INVIS_RANGE)
+        return;
+    try {
+        rt.e.addEffect("invisibility", CFG.TRAP_INVIS_TIME, { amplifier: 0, showParticles: false });
+    }
+    catch {
+        return;
+    }
+    s.invisUntil = t + CFG.TRAP_INVIS_TIME;
+    s.invisReadyAt = t + CFG.TRAP_INVIS_COOLDOWN;
+    try {
+        rt.e.nameTag = "";
+    }
+    catch {
+        /* ignore */
+    }
+    sound(rt.e.dimension, "mob.endermen.portal", rt.e.location, 0.4, 1.4);
+    dlog(`${s.name} went invisible near ${clanName(o.id)}`);
+}
+// ---------------------------------------------------------------- sabotage (day 3)
+const LOOT = ["minecraft:diamond", "minecraft:iron_ingot", "minecraft:gold_ingot", "minecraft:emerald", "minecraft:raw_iron", "minecraft:raw_gold",
+    "minecraft:iron_block", "minecraft:diamond_block", "minecraft:tnt", "minecraft:iron_helmet", "minecraft:iron_chestplate",
+    "minecraft:iron_leggings", "minecraft:iron_boots"];
+/** Every 10 minutes on day 3 one builder or miner is sent to rob the closest enemy base. */
+function pickSaboteur(c, members, t) {
+    if (W.phase < 3 || !c.base || c.fallen || c.raid) {
+        if (c.saboteur !== undefined) {
+            c.saboteur = undefined;
+            mark();
+        }
+        return;
+    }
+    if (c.sabotageAt === undefined || c.sabotageAt > t)
+        c.sabotageAt = t - CFG.CLAN_SABOTAGE_EVERY + 1200; // (the first one a minute in)
+    if (c.saboteur !== undefined) {
+        const x = members.find((m) => m.id === c.saboteur);
+        if (x && x.respawnAt === undefined && t - c.sabotageAt < 10800)
+            return;
+        if (x)
+            x.sabotage = undefined; // (dead, gone or took too long: called off)
+        c.saboteur = undefined;
+        c.sabotageAt = t;
+        return;
+    }
+    if (t - c.sabotageAt < CFG.CLAN_SABOTAGE_EVERY)
+        return;
+    const pool = members.filter((m) => (m.clanRole === "builder" || m.clanRole === "miner") && m.respawnAt === undefined && entityOf(m));
+    if (pool.length === 0)
+        return;
+    const m = pool[Math.floor(Math.random() * pool.length)];
+    c.saboteur = m.id;
+    c.sabotageAt = t;
+    m.sabotage = undefined;
+    mark();
+}
+function sabotageTask(rt, c) {
+    const s = rt.s;
+    const t = now();
+    const S = (s.sabotage = s.sabotage ?? { phase: "go", since: t });
+    const done = () => {
+        s.sabotage = undefined;
+        c.saboteur = undefined;
+        c.sabotageAt = t;
+        mark();
+        return false;
+    };
+    if (S.phase === "go") {
+        const o = clans.get(S.target) ?? nearestEnemyClan(rt, c);
+        if (!o || !o.chest || o.id === c.id || t - S.since > 4800)
+            return done();
+        S.target = o.id;
+        progress(s, 0.05);
+        if (!atChest(rt, o, `sneaking into ${clanName(o.id)}§r's base to rob their chest`))
+            return true;
+        const got = chestTake(containers(rt.e.dimension, o), (id) => LOOT.includes(id), 96);
+        let n = 0;
+        for (const [id, k] of Object.entries(got)) {
+            invAdd(s, id, k);
+            n += k;
+        }
+        swing(rt);
+        sound(rt.e.dimension, "random.chestopen", center(o.chest), 0.6, 0.8);
+        say(n > 0 ? `§c${s.name}§7 of ${clanName(c.id)}§7 robbed ${clanName(o.id)}§7's chest (${n} items)!` : `§7${s.name} found ${clanName(o.id)}§7's chest empty.`);
+        S.phase = "back";
+        S.stolen = got;
+        S.since = t;
+        return true;
+    }
+    // home with the loot, into our own chest
+    if (t - S.since > 6000)
+        return done();
+    if (!atChest(rt, c, "bringing the stolen loot home"))
+        return true;
+    for (const [id, k] of Object.entries(S.stolen ?? {}))
+        putIn(rt, c, id, Math.min(k, inv(s, id)));
+    progress(s, 10);
+    done();
+    return true;
+}
+// ---------------------------------------------------------------- wolves
+/**
+ * Every member (not a spy) gets a wolf to fight alongside it: bones once a day, and if there's no wild
+ * wolf around, now and then one wanders in near the base.
+ */
+function wolfTask(rt, c) {
+    const s = rt.s;
+    if (!c.base || W.phase < 2 || s.clanRole === "spy" || myWolf(s) || !s.life)
+        return false;
+    const t = now();
+    if (t < (rt.wolfCheckAt ?? 0))
+        return rt.taming ? tameTask(rt) : false;
+    rt.wolfCheckAt = t + 400;
+    const day = Math.floor(worldTime() / CFG.CLAN_DAY_TICKS);
+    if ((s.boneDay ?? -1) < day) {
+        s.boneDay = day;
+        invAdd(s, "minecraft:bone", 4);
+        // (no wild wolf close: one shows up nearby)
+        if (rt.e.dimension.id === c.base.dim && distH(rt.e.location, c.base) < 60 && Math.random() < CFG.CLAN_WOLF_CHANCE) {
+            try {
+                const wild = rt.e.dimension.getEntities({ type: "minecraft:wolf", location: rt.e.location, maxDistance: 40 });
+                if (wild.length === 0) {
+                    const a = Math.random() * Math.PI * 2;
+                    const x = Math.floor(rt.e.location.x + Math.cos(a) * 10);
+                    const z = Math.floor(rt.e.location.z + Math.sin(a) * 10);
+                    const top = rt.e.dimension.getTopmostBlock({ x, z });
+                    if (top && top.y >= rt.e.location.y - 6 && top.y <= rt.e.location.y + 6)
+                        rt.e.dimension.spawnEntity("minecraft:wolf", { x: x + 0.5, y: top.y + 1, z: z + 0.5 });
+                }
+            }
+            catch {
+                /* ignore */
+            }
+        }
+    }
+    if (inv(s, "minecraft:bone") <= 0)
+        return false;
+    rt.taming = tameTask(rt);
+    return rt.taming;
 }
 // ---------------------------------------------------------------- exiles and clanless bots
 /** An exile gets out of its old clan's area. */
@@ -2476,32 +3113,37 @@ export function ownClanGolem(s, g) {
     }
 }
 // ---------------------------------------------------------------- raids (day 3)
-/** Every member (alive) in a full set of armor — no exceptions — and at least 3 of them. */
+/** At least 3 members in a full set of armor (the others can come along without). */
 function raidReady(c) {
-    const ms = membersOf(c).filter((m) => m.clanRole !== "spy");
+    const ms = membersOf(c).filter((m) => m.clanRole !== "spy" && m.respawnAt === undefined);
     if (ms.length < 3 || c.fallen || !c.base)
         return false;
-    return ms.every((m) => m.respawnAt === undefined && fullArmor(m, CFG.CLAN_RAID_ARMOR));
+    return ms.filter((m) => fullArmor(m, CFG.CLAN_RAID_ARMOR)).length >= CFG.CLAN_RAID_ARMORED;
+}
+/** One raid in the whole world every 2 in-game days (and never two at once). */
+function raidSlotFree() {
+    if ([...clans.values()].some((o) => o.raid))
+        return false;
+    return W.lastRaidAt === undefined || worldTime() - W.lastRaidAt >= CFG.CLAN_RAID_GAP || worldTime() < W.lastRaidAt;
+}
+/** The clan raiding `c` right now (undefined: nobody). */
+function underRaid(c) {
+    for (const o of clans.values())
+        if (o.raid?.target === c.id && o.id !== c.id)
+            return o;
+    return undefined;
 }
 /**
- * The chief calls a raid on the closest enemy base: every raider (all armored) is teleported to ~50
- * blocks from it, walks up and attacks. Ends when their chief is dead, after 3 minutes, or when
- * the raiders are nearly all down.
+ * The chief calls a raid: on the clan that killed one of its members if there is one, otherwise on a
+ * random enemy base. Every raider (armored or not) is teleported to ~50 blocks from it, walks up
+ * and attacks. Ends when their chief is dead, after 3 minutes, or when the raiders are nearly all down.
  */
 function startRaid(rt, c) {
-    let target;
-    let bd = Number.POSITIVE_INFINITY;
-    for (const o of clans.values()) {
-        if (o.id === c.id || !o.base || o.fallen || o.base.dim !== rt.e.dimension.id)
-            continue;
-        const d = distH(o.base, c.base);
-        if (d < bd) {
-            bd = d;
-            target = o;
-        }
-    }
-    if (!target)
+    const bases = [...clans.values()].filter((o) => o.id !== c.id && o.base && !o.fallen && o.base.dim === rt.e.dimension.id);
+    if (bases.length === 0)
         return;
+    const payback = clans.get(c.vendetta);
+    const target = payback && bases.includes(payback) ? payback : bases[Math.floor(Math.random() * bases.length)];
     const dim = rt.e.dimension;
     const a = Math.atan2(c.base.z - target.base.z, c.base.x - target.base.x);
     const drop = { x: target.base.x + Math.cos(a) * CFG.CLAN_RAID_DROP, z: target.base.z + Math.sin(a) * CFG.CLAN_RAID_DROP };
@@ -2513,6 +3155,9 @@ function startRaid(rt, c) {
         /* ignore */
     }
     c.raid = { target: target.id, since: now(), at: { x: drop.x, y, z: drop.z } };
+    W.lastRaidAt = worldTime();
+    if (target === payback)
+        c.vendetta = undefined;
     const raiders = membersOf(c).filter((m) => m.clanRole !== "spy");
     for (const m of raiders) {
         const e = entityOf(m);
@@ -2528,7 +3173,7 @@ function startRaid(rt, c) {
             /* ignore */
         }
     }
-    say(`§c${rt.s.name} leads ${clanName(c.id)}§c on a raid against ${clanName(target.id)}§c!`);
+    say(`§c${rt.s.name} leads ${clanName(c.id)}§c on a raid against ${clanName(target.id)}§c${target === payback ? " — payback for their dead!" : "!"}`);
     mark();
 }
 function endRaid(c, msg) {
@@ -2539,21 +3184,31 @@ function endRaid(c, msg) {
     mark();
     return false;
 }
+/** The raid's clock (runs even when the raiding chief is dead). */
+function raidTick(c, members) {
+    const R = c.raid;
+    if (!R)
+        return;
+    const o = clans.get(R.target);
+    if (!o || !o.base)
+        return void endRaid(c, `§6The raid is over — ${clanName(R.target)}§6 is no more.`);
+    const och = chiefOf(o);
+    if (!och || och.clan !== o.id || o.fallen)
+        return void endRaid(c, `§6${clanName(c.id)}§6 won the raid on ${clanName(o.id)}!`);
+    const standing = members.filter((m) => m.respawnAt === undefined && entityOf(m)).length;
+    if (now() - R.since > CFG.CLAN_RAID_TIME || now() < R.since || standing < 2)
+        endRaid(c, `§7${clanName(c.id)}§7 pulls back from ${clanName(o.id)}`);
+}
 function raidLead(rt, c) {
     const R = c.raid;
     const o = clans.get(R.target);
-    const t = now();
-    if (!o || !o.base)
-        return endRaid(c, `§7${clanName(c.id)}§7 called off its raid`);
-    const och = chiefOf(o);
-    if (!och || och.clan !== o.id || o.fallen)
-        return endRaid(c, `§6${clanName(c.id)}§6 won the raid on ${clanName(o.id)}!`);
-    const standing = membersOf(c).filter((m) => m.respawnAt === undefined && entityOf(m)).length;
-    if (t - R.since > CFG.CLAN_RAID_TIME || standing < 2)
-        return endRaid(c, `§7${clanName(c.id)}§7 pulls back from ${clanName(o.id)}`);
+    if (!o?.base)
+        return false;
+    // (fights anyone of theirs close by, like the rest)
+    if (raidMember(rt, c))
+        return true;
     task(rt, `raiding ${clanName(o.id)}`);
-    travelTo(rt, o.base, `raid:${o.id}`, { r: 4, dy: 6 });
-    return true;
+    return false;
 }
 /** A raider: walks on the enemy base, going for anyone of theirs close by. False when its brain should fight. */
 function raidMember(rt, c) {
@@ -2581,6 +3236,318 @@ function raidMember(rt, c) {
     travelTo(rt, o.base, `raid:${o.id}`, { r: 4, dy: 6 });
     return true;
 }
+/** Defending against a raid: up on the surface at the base, going for every raider that comes close. */
+function defendTask(rt, c, o) {
+    const B = c.base;
+    if (!B || B.dim !== rt.e.dimension.id)
+        return false;
+    let foe;
+    let bd = 64;
+    for (const x of membersOf(o)) {
+        const e = entityOf(x);
+        if (!e || e.dimension.id !== B.dim || distH(e.location, B) > 64)
+            continue;
+        const d = dist(e.location, rt.e.location);
+        if (d < bd) {
+            bd = d;
+            foe = e;
+        }
+    }
+    if (foe) {
+        engageRunner(rt, foe);
+        return false; // (its brain fights)
+    }
+    const l = rt.e.location;
+    if (distH(l, B) > 12 || l.y < B.y - 2) {
+        task(rt, "rushing up to defend the base");
+        travelTo(rt, { x: B.x + 0.5, y: B.y, z: B.z - 6.5 }, "defend", { r: 6, dy: 3 });
+        return true;
+    }
+    task(rt, `defending the base against ${clanName(o.id)}`);
+    holdStill(rt);
+    return true;
+}
+/**
+ * A chief died while its clan was raiding or being raided: 50/50 — its people fight on to the death,
+ * or they scatter and become clanless.
+ */
+function chiefDiedInRaid(c) {
+    const fight = Math.random() < 0.5;
+    const ms = membersOf(c);
+    if (fight) {
+        c.lastStand = true;
+        say(`§4${clanName(c.id)}§4 lost its chief mid-raid — they fight to the death!`);
+        mark();
+        return;
+    }
+    say(`§7${clanName(c.id)}§7 lost its chief mid-raid — the survivors scatter into the wild, clanless.`);
+    for (const m of ms) {
+        const e = entityOf(m);
+        m.fledFrom = e ? { x: e.location.x, z: e.location.z, dim: e.dimension.id } : c.base ? { x: c.base.x, z: c.base.z, dim: c.base.dim } : undefined;
+        m.clan = undefined;
+        m.clanRole = undefined;
+        m.spy = undefined;
+        m.armorFor = undefined;
+        m.lives = Math.min(m.lives ?? 1, 1);
+        try {
+            if (e) {
+                e.nameTag = m.name;
+                m.run.spawn = { x: e.location.x, y: e.location.y, z: e.location.z, dim: e.dimension.id };
+            }
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    clans.delete(c.id);
+    for (const o of clans.values())
+        if (o.raid?.target === c.id)
+            endRaid(o, `§6${clanName(o.id)}§6 won — ${clanName(c.id)}§6 broke apart!`);
+    mark();
+}
+/** A bot that just fled its broken clan gets well away first. */
+function fleeTask(rt) {
+    const s = rt.s;
+    const F = s.fledFrom;
+    if (!F)
+        return false;
+    if (F.dim !== rt.e.dimension.id || distH(rt.e.location, F) >= 100) {
+        s.fledFrom = undefined;
+        return false;
+    }
+    task(rt, "fleeing into the wild");
+    const dx = rt.e.location.x - F.x;
+    const dz = rt.e.location.z - F.z;
+    const len = Math.hypot(dx, dz) || 1;
+    if (travelTo(rt, { x: F.x + (dx / len) * 115, y: rt.e.location.y, z: F.z + (dz / len) * 115 }, "flee", { r: 8, dy: 16 }) === "failed")
+        s.fledFrom = undefined;
+    return true;
+}
+// ---------------------------------------------------------------- supply drops
+const SUPPLY_ARMOR = ["minecraft:iron_helmet", "minecraft:iron_chestplate", "minecraft:iron_leggings", "minecraft:iron_boots"];
+function enchantedPiece() {
+    const id = SUPPLY_ARMOR[Math.floor(Math.random() * SUPPLY_ARMOR.length)];
+    const it = new ItemStack(id, 1);
+    const pick = [["protection", 1 + Math.floor(Math.random() * 4)], ["unbreaking", 1 + Math.floor(Math.random() * 3)]];
+    if (Math.random() < 0.5)
+        pick.push([id === "minecraft:iron_boots" ? "feather_falling" : id === "minecraft:iron_helmet" ? "respiration" : "thorns", 1 + Math.floor(Math.random() * 2)]);
+    try {
+        const ench = it.getComponent("minecraft:enchantable");
+        for (const [name, level] of pick) {
+            try {
+                // (looked up at run time: an older game without the enchantment API just gets a plain piece)
+                const type = MC.EnchantmentTypes?.get(name);
+                if (type)
+                    ench?.addEnchantment({ type, level: Math.min(level, type.maxLevel ?? level) });
+            }
+            catch {
+                /* (can't go on this piece) */
+            }
+        }
+    }
+    catch {
+        /* no enchantments: a plain piece */
+    }
+    it.setLore(["§bSupply drop"]);
+    return it;
+}
+/** Every 15 minutes each clan's chest gets 15 diamonds, 15 iron and an enchanted iron armor piece. */
+function supplyTick(c) {
+    if (!c.base || !c.chest || c.fallen)
+        return;
+    const wt = worldTime();
+    if (c.supplyAt === undefined || c.supplyAt > wt) {
+        c.supplyAt = wt;
+        mark();
+        return;
+    }
+    if (wt - c.supplyAt < CFG.SUPPLY_EVERY)
+        return;
+    c.supplyAt = wt;
+    let dim;
+    try {
+        dim = world.getDimension(c.base.dim);
+    }
+    catch {
+        return;
+    }
+    const cons = containers(dim, c);
+    if (cons.length === 0)
+        return;
+    chestPut(cons, "minecraft:diamond", CFG.SUPPLY_DIAMONDS);
+    chestPut(cons, "minecraft:iron_ingot", CFG.SUPPLY_IRON);
+    let piece = "";
+    try {
+        const it = enchantedPiece();
+        piece = it.typeId.replace("minecraft:", "").replace("_", " ");
+        for (const con of cons) {
+            if (!con.addItem(it))
+                break;
+        }
+    }
+    catch {
+        /* ignore */
+    }
+    sound(dim, "random.levelup", center(c.chest), 1, 0.8);
+    try {
+        dim.spawnParticle("minecraft:totem_particle", center(c.chest));
+    }
+    catch {
+        /* ignore */
+    }
+    say(`§b${clanName(c.id)}§b got a supply drop: ${CFG.SUPPLY_DIAMONDS} diamonds, ${CFG.SUPPLY_IRON} iron${piece ? ` and an enchanted ${piece}` : ""}.`);
+    mark();
+}
+// ---------------------------------------------------------------- the admin stick (a player setting teams up by hand)
+export const ADMIN_ROLES = ["knight", "miner", "builder", "spy", "trapper"];
+export function clanList() {
+    load();
+    return [...clans.values()].map((c) => ({ id: c.id, name: clanName(c.id), members: membersOf(c).length, fallen: !!c.fallen }));
+}
+/** Take a bot out of its clan (a chief hands the clan over to one of its people first). */
+function leaveClan(s) {
+    const c = clanOf(s);
+    if (!c)
+        return;
+    if (c.chief === s.id) {
+        const rest = membersOf(c).filter((m) => m.id !== s.id);
+        const next = rest.find((m) => m.clanRole === "knight") ?? rest.find((m) => m.clanRole !== "spy") ?? rest[0];
+        if (next) {
+            c.chief = next.id;
+            next.clanRole = "chief";
+            chiefArmor(next);
+            say(`§e${next.name}§7 is the new §6Chief§7 of ${clanName(c.id)}`);
+        }
+        else
+            clans.delete(c.id);
+    }
+    if (c.saboteur === s.id)
+        c.saboteur = undefined;
+    s.clan = undefined;
+    s.clanRole = undefined;
+    s.spy = undefined;
+    s.armorFor = undefined;
+    s.sabotage = undefined;
+    try {
+        const e = entityOf(s);
+        if (e)
+            e.nameTag = s.name;
+    }
+    catch {
+        /* ignore */
+    }
+}
+function fresh(s) {
+    s.warnings = 0;
+    s.jobProgress = 0;
+    s.jobSince = now();
+    s.exiledFrom = undefined;
+    s.fledFrom = undefined;
+    s.friendOf = undefined;
+    s.friendName = undefined;
+    if ((s.lives ?? 0) < 1)
+        s.lives = 1;
+}
+/** A brand new clan with this bot as its chief. Returns the clan's name, or an error message. */
+export function adminNewClan(s) {
+    load();
+    if (s.kind !== "player")
+        return { err: "Only Player bots can be in clans." };
+    let id = 0;
+    while (clans.has(id))
+        id++;
+    if (id >= CLAN_NAMES.length)
+        return { err: "There are already as many clans as there are clan names." };
+    leaveClan(s);
+    fresh(s);
+    W.off = false;
+    const c = { id, chief: s.id, founded: now(), dig: { stage: 0, i: 0 }, build: { stage: 0, i: 0 }, golems: [], declined: {}, hunt: {}, enemies: {} };
+    clans.set(id, c);
+    s.clan = id;
+    s.clanRole = "chief";
+    s.mate = undefined;
+    s.teamRole = undefined;
+    chiefArmor(s);
+    say(`§e${s.name}§7 is the §6Chief§7 of ${clanName(id)}`);
+    mark();
+    save();
+    return { name: clanName(id) };
+}
+/** Put a bot in a clan (with a job, or the next one the clan needs; "chief" makes it the chief). */
+export function adminSetClan(s, clanId, role) {
+    load();
+    const c = clans.get(clanId);
+    if (!c)
+        return { err: "That clan doesn't exist any more." };
+    if (s.kind !== "player")
+        return { err: "Only Player bots can be in clans." };
+    if (s.clan !== c.id) {
+        leaveClan(s);
+        fresh(s);
+        if (!clans.has(c.id))
+            return { err: "That clan is gone." };
+        join(c, s);
+    }
+    if (role)
+        adminSetRole(s, role);
+    mark();
+    save();
+    return { name: clanName(c.id) };
+}
+/** Change a bot's job in its clan ("chief": it takes over, the old chief becomes a knight). */
+export function adminSetRole(s, role) {
+    load();
+    const c = clanOf(s);
+    if (!c)
+        return { err: "It isn't in a clan." };
+    if (role === "chief") {
+        if (c.chief === s.id)
+            return { name: clanName(c.id) };
+        const old = [...allSessions()].find((x) => x.id === c.chief);
+        if (old && old.clan === c.id)
+            old.clanRole = "knight";
+        c.chief = s.id;
+        c.fallen = false;
+        s.clanRole = "chief";
+        chiefArmor(s);
+        say(`§e${s.name}§7 is the new §6Chief§7 of ${clanName(c.id)}`);
+    }
+    else {
+        if (c.chief === s.id) {
+            const rest = membersOf(c).filter((m) => m.id !== s.id);
+            const next = rest.find((m) => m.clanRole === "knight") ?? rest.find((m) => m.clanRole !== "spy") ?? rest[0];
+            if (!next)
+                return { err: "It's the only one in its clan: it has to stay the chief." };
+            c.chief = next.id;
+            next.clanRole = "chief";
+            chiefArmor(next);
+            say(`§e${next.name}§7 is the new §6Chief§7 of ${clanName(c.id)}`);
+        }
+        s.clanRole = undefined;
+        setRole(c, s, role);
+    }
+    s.armorFor = undefined;
+    s.spy = undefined;
+    mark();
+    save();
+    return { name: clanName(c.id) };
+}
+export function adminRemoveFromClan(s) {
+    load();
+    const c = clanOf(s);
+    if (!c)
+        return { err: "It isn't in a clan." };
+    const name = clanName(c.id);
+    leaveClan(s);
+    say(`§7${s.name} was taken out of ${name}§7.`);
+    mark();
+    save();
+    return { name };
+}
+export function clanLabel(s) {
+    const c = clanOf(s);
+    return c ? `${clanName(c.id)}§r ${ROLE_LABEL[s.clanRole] ?? "Member"}` : s.kind === "player" ? (s.friendOf ? "a Friend" : "clanless") : "";
+}
 // ---------------------------------------------------------------- status
 export function clanStatusLines() {
     load();
@@ -2592,12 +3559,17 @@ export function clanStatusLines() {
         const build = c.build.stage >= BUILD_STAGES.length ? "all built" : `building ${BUILD_STAGES[c.build.stage]}`;
         const hall = (c.hall?.stage ?? 0) >= 1 ? "hall done" : "hall " + Math.round(((c.hall?.i ?? 0) / Math.max(1, stageOps(c.base ? c : { ...c, base: { y: 0 } }, "hall").length)) * 100) + "%";
         out.push(`${clanName(c.id)}§7 ${ms.length}/${CFG.CLAN_SIZE}${c.fallen ? " §4(fallen)§7" : ""} | ${c.base ? `base ${c.base.x},${c.base.y},${c.base.z} | ${dig}, ${build}, ${hall}` : "§cno base yet§7 (right-click the chief for the base snowball)"} | golems ${(c.golems ?? []).length}` +
-            (c.raid ? ` | §craiding ${clanName(c.raid.target)}§7` : "") + (raidReady(c) ? " | raid-ready" : " | not raid-ready (armor)"));
+            (c.raid ? ` | §craiding ${clanName(c.raid.target)}§7` : "") + (raidReady(c) ? " | raid-ready" : ` | not raid-ready (needs ${CFG.CLAN_RAID_ARMORED} members in full armor)`));
         for (const m of ms) {
             const spy = m.spy?.inside !== undefined ? ` §8(undercover in ${clanName(m.spy.inside)}§8${m.spy.caught ? ", caught" : ""})` : "";
             const doing = runtimeOf(m.id)?.runner?.task;
             out.push(`  §7- §f${m.name}§7 ${ROLE_LABEL[m.clanRole] ?? "?"}${m.warnings ? ` §c${m.warnings}/${CFG.JOB_WARNINGS} warnings§7` : ""}${spy}${doing ? ` §8— ${doing}` : m.respawnAt !== undefined ? " §8— dead" : " §8— not loaded"}`);
         }
+    }
+    for (const c of clans.values()) {
+        const ps = Object.values(c.players ?? {});
+        if (ps.length)
+            out.push(`${clanName(c.id)}§7 players: ${ps.map((x) => x.name).join(", ")}`);
     }
     const exiles = players().filter((x) => x.exiledFrom !== undefined && x.clan === undefined);
     if (exiles.length)

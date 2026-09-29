@@ -1,4 +1,4 @@
-import { isProtected } from "./doors.js";
+import { inClanZone, isProtected } from "./doors.js";
 import { system } from "@minecraft/server";
 import { AIR, HARD, HAZARD, PASS, SOLID, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, placeSound, replaceable, toolFor, } from "./blocks.js";
 import { armorItem, toolItem } from "./items.js";
@@ -205,12 +205,16 @@ const SLOT_NAMES = {
 };
 /** Put the right items in the hunter's hands and armor slots (only sends commands when something changed). */
 export function applyEquipment(rt, mainhand) {
-    const g = rt.s.gear;
+    let g = rt.s.gear;
+    if ((rt.s.invisUntil ?? 0) > now()) {
+        // invisible (a trapper sneaking in): nothing in its hands or on it gives it away
+        mainhand = "";
+        g = { shield: false, helmet: 0, chest: 0, legs: 0, feet: 0 };
+    }
     const want = {
         main: mainhand,
         off: g.shield ? "minecraft:shield" : "",
-        // (a clan chief wears a skeleton skull: that's how you tell it apart)
-        head: rt.s.clanRole === "chief" ? "minecraft:skeleton_skull" : armorItem("helmet", g.helmet),
+        head: armorItem("helmet", g.helmet),
         chest: armorItem("chest", g.chest),
         legs: armorItem("legs", g.legs),
         feet: armorItem("feet", g.feet),
@@ -374,6 +378,10 @@ export function placeBlock(rt, pos, blockId) {
         b = undefined;
     }
     if (!b || !replaceable(b.typeId))
+        return false;
+    // (no pillars, bridges or stray blocks inside a clan's base — a crafting table / furnace it picks
+    // right back up is fine)
+    if (!blockId && inClanZone(dim.id, pos.x, pos.y, pos.z) !== undefined)
         return false;
     const id = blockId ?? takeBuildingBlock(rt.s);
     if (!id)

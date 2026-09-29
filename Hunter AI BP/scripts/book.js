@@ -6,6 +6,7 @@ import { peaceful } from "./util.js";
 import { replayList, startReplay, stopReplays } from "./replay.js";
 import { clanBoard, clansEnabled, setClansEnabled } from "./clans.js";
 import { killBoard } from "./scores.js";
+import { adminMenu } from "./admin.js";
 /**
  * The Speedrunner goal book: pick what every Speedrunner is trying to do, spawn one, or check on
  * how the runs are going.
@@ -50,6 +51,7 @@ export function openBook(p, tries = 0) {
     form.button("§6Scoreboard\n§8Most kills · biggest clans", "textures/items/diamond_sword");
     form.button(`§0Settings\n§8Clans: ${clansEnabled() ? "§2on" : "§4off"}`, "textures/items/redstone_dust");
     form.button("§2Spawn my Friend AI\n§8Follows and protects you", "textures/items/emerald");
+    form.button("§4Admin\n§8Pause · teleport · (stick: teams & jobs)", "textures/items/stick");
     form
         .show(p)
         .then((r) => {
@@ -91,6 +93,8 @@ export function openBook(p, tries = 0) {
             showScores(p, 0);
         if (i === RUN_GOALS.length + 5)
             showSettings(p, 0);
+        if (i === RUN_GOALS.length + 7)
+            adminMenu(p);
         if (i === RUN_GOALS.length + 6) {
             startPlayer(p, true);
             tell(p, "§aYour Friend is on its way. §7It stays within 45 blocks of you, protects you, hands you its diamonds and iron (throw some back and it keeps those), builds you a house with a bed, and always comes back if it dies. Throw it anything as a gift.");

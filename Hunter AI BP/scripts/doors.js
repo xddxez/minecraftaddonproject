@@ -80,7 +80,37 @@ export function protectHouse(owner, H) {
         return;
     houses.set(owner, { dim: H.dim, x0: H.x - 1, y0: H.y - 1, z0: H.z - 1, x1: H.x + 7, y1: H.y + (H.h ?? 8), z1: H.z + 7 });
 }
+// ---------------------------------------------------------------- clan bases
+const zones = new Map(); // clan id → box
+/** A clan's base area: nobody digs or builds in it except through the clan's own plans. */
+export function setClanZone(id, box) {
+    if (box)
+        zones.set(id, box);
+    else
+        zones.delete(id);
+}
+export function clanZones() {
+    return zones;
+}
+/** The clan whose base this block belongs to (undefined: nobody's). */
+export function inClanZone(dimId, x, y, z) {
+    for (const [id, b] of zones) {
+        if (b.dim === dimId && x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && z >= b.z0 && z <= b.z1)
+            return id;
+    }
+    return undefined;
+}
+/** Any clan base within `r` blocks (a quick check so far-away path searches skip the zone tests). */
+export function anyZoneNear(dimId, at, r) {
+    for (const b of zones.values()) {
+        if (b.dim === dimId && at.x >= b.x0 - r && at.x <= b.x1 + r && at.z >= b.z0 - r && at.z <= b.z1 + r)
+            return true;
+    }
+    return false;
+}
 export function isProtected(dimId, x, y, z) {
+    if (zones.size > 0 && inClanZone(dimId, x, y, z) !== undefined)
+        return true;
     if (houses.size === 0)
         return false;
     for (const b of houses.values()) {

@@ -135,10 +135,23 @@ export const CFG = {
     EXILE_GRACE: 1200, // an exile has a minute to leave before its old clan attacks
     SPY_TRUST: 24000, // a spy waits a full day inside before going for the chief
     TRAP_TNT: 5, // TNT a trapper puts under an enemy chest
-    CLAN_RAID_ARMOR: 1, // raids only when EVERY member wears a full set of at least this (1 leather, 3 iron)
+    CLAN_RAID_ARMOR: 1, // a raid needs members in a full set of at least this (1 leather, 3 iron)...
+    CLAN_RAID_ARMORED: 3, // ...this many of them (the rest come along, armor or not)
     CLAN_RAID_DROP: 50, // raiders are teleported this far from the enemy base, then walk in
     CLAN_RAID_TIME: 3600, // a raid lasts 3 minutes at most
-    CLAN_RAID_EVERY: 12000, // 10 minutes between raids
+    CLAN_RAID_GAP: 48000, // one raid in the whole world every 2 in-game days
+    CLAN_DEFEND_RANGE: 50, // whoever attacks a member gets chased by the whole clan until this far from the base
+    CLAN_SWAP_EVERY: 6000, // knights and miners trade jobs every 5 minutes
+    CLAN_SABOTAGE_EVERY: 12000, // day 3: someone robs the closest enemy chest every 10 minutes
+    CLAN_WOLF_CHANCE: 0.5, // chance a day that a wild wolf wanders in for a member who has none
+    SUPPLY_EVERY: 18000, // every 15 minutes each clan's chest gets a supply drop:
+    SUPPLY_DIAMONDS: 15, // diamonds,
+    SUPPLY_IRON: 15, // iron ingots and a random enchanted iron armor piece
+    TRAP_INVIS_RANGE: 50, // a trapper this close to an enemy base goes invisible...
+    TRAP_INVIS_TIME: 600, // ...for 30 seconds...
+    TRAP_INVIS_COOLDOWN: 18000, // ...once every 15 minutes
+    PLAYER_JOIN_BASE: 0.2, // a real player asking a chief to join: this chance...
+    PLAYER_JOIN_PER_KILL: 0.1, // ...plus this much per kill since their last death
     CLAN_GOLEMS: 2, // iron golem guards per clan (they only fight on day 3)
     CLAN_GOLEM_IRON: 36, // iron ingots from the clan chest per golem
     CASTLE_RADIUS: 14, // castle walls: a square 29 blocks across around the keep

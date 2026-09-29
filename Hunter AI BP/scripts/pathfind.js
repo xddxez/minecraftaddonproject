@@ -1,4 +1,4 @@
-import { isProtected } from "./doors.js";
+import { anyZoneNear, inClanZone, isProtected } from "./doors.js";
 import { AIR, HARD, HAZARD, LAVA_SET, PASS, SOLID, WATER, breakTicks, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
 // Move kinds
@@ -161,6 +161,7 @@ export class PathJob {
         this.start = { x: start.x, y: start.y, z: start.z };
         this.view = new BlockView(dim, start.x, start.y, start.z);
         this.maxNodes = opts.maxNodes ?? CFG.ASTAR_MAX_NODES;
+        this.noZones = inClanZone(dim.id, start.x, start.y, start.z) === undefined && !anyZoneNear(dim.id, start, 160);
         this.hw = Math.max(1, (opts.weight ?? 1) * (opts.hScale ?? 1));
         this.startKey = this.key(start.x, start.y, start.z);
         this.startH = goal.h(start.x, start.y, start.z);
@@ -291,7 +292,8 @@ export class PathJob {
     expand(n) {
         const v = this.view;
         const { x, y, z, g, used } = n;
-        const canPlace = used < this.opts.blocks;
+        // (never builds pillars or bridges inside a clan's base)
+        const canPlace = used < this.opts.blocks && (this.noZones || inClanZone(this.view.dim.id, x, y, z) === undefined);
         const floorC = v.cls(x, y - 1, z);
         const hereC = v.cls(x, y, z);
         const headroom = this.enterCost(x, y + 2, z);
@@ -357,7 +359,7 @@ export class PathJob {
                 this.push(nx, y, nz, g + 1.414, WALK, used, n.k);
         }
         // dig straight down
-        if (floorC === SOLID && this.opts.canDig && !this.lavaNear(x, y - 1, z)) {
+        if (floorC === SOLID && this.opts.canDig && !this.lavaNear(x, y - 1, z) && !isProtected(v.dim.id, x, y - 1, z)) {
             const dc = 1 + breakTicks(v.id(x, y - 1, z), this.opts.tools) / 4.5;
             for (let d = 1; d <= CFG.MAX_DROP; d++) {
                 if (d > 1) {

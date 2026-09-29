@@ -404,7 +404,7 @@ export function unstuckTick(rt) {
         L.stuckSince = t;
         return;
     }
-    if (t - L.stuckSince < 1200 || /at home for the night|skyscraper|waiting/.test(rt.runner?.task ?? ""))
+    if (t - L.stuckSince < 1200 || /at home for the night|home for the night|skyscraper|waiting|defending|guarding|talking/.test(rt.runner?.task ?? ""))
         return;
     dlog(`${s.name} was stuck (${rt.runner?.task}) — starting over`);
     L.stuckSince = t;

@@ -41,6 +41,19 @@ export function friendSpareDiamonds(s) {
 }
 /** Diamonds → gear for any bot (a Friend only with its own diamonds). */
 export function upgradeDiamonds(s) {
+    if (s.clan !== undefined && (s.clanRole === "miner" || s.clanRole === "chief")) {
+        // a clan's miners (and its chief) turn diamonds into armor for the whole clan — only a diamond
+        // sword and pickaxe are theirs to make on the spot
+        const made = [];
+        for (const [slot, cost] of [["sword", 2], ["pickaxe", 3]]) {
+            if (s.gear[slot] < 4 && inv(s, DIAMOND) >= cost + 4) {
+                invTake(s, DIAMOND, cost);
+                s.gear[slot] = 4;
+                made.push(slot);
+            }
+        }
+        return made;
+    }
     const before = inv(s, DIAMOND);
     const made = diamondUpgrade(s, s.friendOf ? friendSpareDiamonds(s) : undefined);
     if (s.friendOf && s.friendKept)

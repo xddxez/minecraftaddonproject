@@ -12,7 +12,8 @@ import { onGolemDied, onGolemHitHunter, onGolemHurtBy } from "./golem.js";
 import { onBotHurtBy } from "./hostiles.js";
 import { onOwnerHurt } from "./friend.js";
 import { recordKill } from "./scores.js";
-import { clanPhase, clanStatusLines, onBaseSnowball, onChiefInteract, onClanHurt, setBaseForNearestChief, setClanPhase } from "./clans.js";
+import { addKillStreak, clanForget, clanPhase, clanStatusLines, onBaseBlockBroken, onBaseSnowball, onChiefInteract, onClanHurt, onClanKill, onClanPlayerHurt, resetKillStreak, setBaseForNearestChief, setClanPhase } from "./clans.js";
+import { holdsAdminStick, onAdminHit, setPaused } from "./admin.js";
 import { parseKit } from "./items.js";
 import { onRunnerKill } from "./runner.js";
 import { RUN_GOALS, RUN_GOAL_LABEL } from "./session.js";
@@ -110,6 +111,20 @@ world.afterEvents.entityDie.subscribe((ev) => {
     catch {
         /* ignore */
     }
+    // kill streaks (a chief is likelier to take in a player with kills), and who a clan was after
+    try {
+        const k = ev.damageSource.damagingEntity;
+        if (isPlayer(k) && k.id !== id)
+            addKillStreak(k);
+        if (type === "minecraft:player")
+            resetKillStreak(dead);
+        if (type === PLAYER_ID)
+            onClanKill(id, k);
+    }
+    catch {
+        /* ignore */
+    }
+    clanForget(id);
     if (type === ENTITY_ID || type === RUNNER_ID || type === PLAYER_ID) {
         onHunterDied(dead);
         return;
@@ -157,6 +172,18 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         const rt = rtForEntityId(hurt.id);
         if (!rt)
             return;
+        // the admin stick: no harm done, no hard feelings
+        if (holdsAdminStick(src)) {
+            try {
+                const h = hurt.getComponent("minecraft:health");
+                if (h)
+                    h.setCurrentValue(Math.min(h.effectiveMax, h.currentValue + ev.damage));
+            }
+            catch {
+                /* ignore */
+            }
+            return;
+        }
         rt.lastHurt = t;
         // let the knockback play out like it does for a player (nothing steers it until it lands)
         rt.knockUntil = t + 10;
@@ -183,8 +210,11 @@ world.afterEvents.entityHurt.subscribe((ev) => {
         return;
     }
     // a real player got hurt: their Friend goes for whoever did it
-    if (src && isPlayer(hurt))
+    if (src && isPlayer(hurt)) {
         onOwnerHurt(hurt, src);
+        // (a player in a clan: the clan goes for whoever did it)
+        onClanPlayerHurt(hurt, src);
+    }
     if (src && isHunterEntity(src)) {
         const rt = rtForEntityId(src.id);
         if (rt) {
@@ -210,6 +240,11 @@ world.afterEvents.entityHitEntity.subscribe((ev) => {
     const rt = rtForEntityId(b.id);
     if (!rt)
         return;
+    // a plain stick: the admin menu for this bot
+    if (holdsAdminStick(a)) {
+        onAdminHit(a, b);
+        return;
+    }
     // (a hit on its shield does no damage, but it still noticed who swung at it)
     if (rt.s.kind !== "hunter" && isPlayer(a))
         engageRunner(rt, a);
@@ -260,6 +295,15 @@ world.afterEvents.playerPlaceBlock.subscribe((ev) => {
     if (Math.floor(l.x) === b.x && Math.floor(l.z) === b.z && b.y < l.y - 0.4)
         onPlayerTowered(p);
     playerChest(ev.block);
+});
+// breaking part of a clan's base (its chests, castle, hall): that clan hunts you down
+world.afterEvents.playerBreakBlock.subscribe((ev) => {
+    try {
+        onBaseBlockBroken(ev.player, ev.block.dimension.id, ev.block.location, ev.brokenBlockPermutation.type.id);
+    }
+    catch {
+        /* ignore */
+    }
 });
 /** Chests players place or open are theirs: Speedrunners leave them alone. */
 function playerChest(b) {
@@ -453,6 +497,14 @@ system.afterEvents.scriptEventReceive.subscribe((ev) => {
             if (p)
                 setBaseForNearestChief(p);
             break;
+        case "hunter:pause":
+        case "hunter:unpause": {
+            // /scriptevent hunter:pause [hunters|speedrunners|players|all]
+            const m = ev.message.trim().toLowerCase();
+            const kind = m === "" || m === "all" ? "all" : m.startsWith("h") ? "hunter" : m.startsWith("s") || m.startsWith("r") ? "runner" : "player";
+            setPaused(kind, ev.id === "hunter:pause");
+            break;
+        }
         case "hunter:clans":
             for (const line of clanStatusLines())
                 say(line);
