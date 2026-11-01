@@ -6,6 +6,7 @@ import { takeMateAlong, teamTick } from "./team.js";
 import { onPlayerDied } from "./life.js";
 import { replayTick, stopReplays } from "./replay.js";
 import { createRT, tickHunter } from "./brain.js";
+import { foodOf, vitalsLabel } from "./vitals.js";
 import { BOOK_ID, CFG, DEATH_TAG, DP_SESSION, ENTITY_ID, PLAYER_ID, RUNNER_ID, RUNNER_TAG, SESSION_DP_PREFIX, TARGET_TAG, THROWN_TAG, WORLD_DP, WORLD_GOAL_DP, WORLD_INDEX_DP, } from "./config.js";
 import { endPlatform } from "./endgame.js";
 import { KITS, PLAN, applyGoal, armorItem, bucketItem, goalTier, toolItem } from "./items.js";
@@ -760,7 +761,7 @@ function tickSession(s, t) {
     if (isDebug() && t % 10 === 0) {
         const shownTo = p ?? world.getAllPlayers()[0];
         try {
-            shownTo?.onScreenDisplay.setActionBar(`§c${s.name} §7${rt.mode} | ${rt.planLabel} | hp ${Math.round(s.hp)} | blocks ${buildingCount(s)}` +
+            shownTo?.onScreenDisplay.setActionBar(`§c${s.name} §7${rt.mode} | ${rt.planLabel} | hp ${Math.round(s.hp)} | food ${foodOf(s)} | blocks ${buildingCount(s)}` +
                 (p ? ` | → ${p.name}` : " | no target"));
         }
         catch {
@@ -1067,7 +1068,7 @@ export function statusLines() {
         if (s.kind === "player") {
             const rt = runtimes.get(s.id);
             const state = s.respawnAt !== undefined ? "respawning" : s.pending ? "on its way" : rt ? rt.runner?.task || rt.mode : "not loaded";
-            out.push(`§a${s.name}§7 [player] ${state} | hp ${Math.round(s.hp)} | deaths ${s.deaths}${s.home?.built ? " | has a house" : ""}${s.clan !== undefined ? " | clan " + clanName(s.clan) + " §7" + (s.clanRole ?? "") : ""} | lives ${s.lives ?? 3}`);
+            out.push(`§a${s.name}§7 [player] ${state} | ${vitalsLabel(s)} | deaths ${s.deaths}${s.home?.built ? " | has a house" : ""}${s.clan !== undefined ? " | clan " + clanName(s.clan) + " §7" + (s.clanRole ?? "") : ""} | lives ${s.lives ?? 3}`);
             continue;
         }
         if (s.kind === "runner") {
@@ -1076,13 +1077,13 @@ export function statusLines() {
             const state = s.respawnAt !== undefined ? "respawning"
                 : R?.off ? `in ${dimLabel(R.off.dim)} (nobody there to see it): ${R.off.task}`
                     : s.pending ? `travelling (${s.pending.reason})` : rt ? rt.runner?.task || rt.mode : "not loaded";
-            out.push(`§b${s.name}§7 [speedrunner] ${R ? RUN_GOAL_LABEL[R.goal] : ""} | ${formatTime(R?.elapsed ?? 0)} | ${state} | hp ${Math.round(s.hp)} | deaths ${s.deaths}`);
+            out.push(`§b${s.name}§7 [speedrunner] ${R ? RUN_GOAL_LABEL[R.goal] : ""} | ${formatTime(R?.elapsed ?? 0)} | ${state} | ${vitalsLabel(s)} | deaths ${s.deaths}`);
             continue;
         }
         const rt = runtimes.get(s.id);
         const state = s.awaitingKit ? "waiting for kit" : s.respawnAt !== undefined ? "respawning"
             : s.pending ? `arriving (${s.pending.reason})` : rt ? rt.mode : "not loaded";
-        out.push(`§c${s.name}§7 → ${s.targetName || "?"} | ${state} | ${rt?.planLabel ?? ""} | hp ${Math.round(s.hp)} | ` +
+        out.push(`§c${s.name}§7 → ${s.targetName || "?"} | ${state} | ${rt?.planLabel ?? ""} | ${vitalsLabel(s)} | ` +
             `kit ${s.kit ?? "?"} | deaths ${s.deaths}`);
     }
     if (out.length === 0)
@@ -1803,23 +1804,8 @@ function tickRunnerSession(s, t) {
     if (!frozen && !(R.won ?? []).includes(R.goal))
         R.elapsed++;
     tickHunter(rt, foe, foe ? towerTicks.get(foe.id) : undefined, frozen);
-    if (!frozen)
-        naturalRegen(rt, t);
     if (t % 20 === 0)
         markDirty();
-}
-/** Like a player with a full hunger bar: slowly heals when it hasn't been hurt for a while. */
-function naturalRegen(rt, t) {
-    if (t % 80 !== 0 || t - rt.lastHurt < 200 || rt.hide)
-        return;
-    try {
-        const h = rt.e.getComponent("minecraft:health");
-        if (h && h.currentValue > 0 && h.currentValue < h.effectiveMax)
-            h.setCurrentValue(Math.min(h.effectiveMax, h.currentValue + 1));
-    }
-    catch {
-        /* ignore */
-    }
 }
 /** Iron, diamond or netherite tools or armor among what it just dropped? */
 export function worthRecovering(s) {
@@ -1879,7 +1865,7 @@ function offTick(s, t) {
     const O = R.off;
     if (!(R.won ?? []).includes(R.goal))
         R.elapsed++;
-    if (t % 80 === 0 && s.hp < 20)
+    if (t % CFG.REGEN_EVERY === 0 && s.hp < 20 && foodOf(s) >= CFG.REGEN_FOOD)
         s.hp = Math.min(20, s.hp + 1);
     if (t % 20 === 0)
         markDirty();

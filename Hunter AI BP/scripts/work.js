@@ -707,7 +707,7 @@ export function gatherTick(rt, res, count, p, optional = false) {
                 const radius = building ? CFG.DIRT_RADIUS : CFG.SEARCH_RADIUS;
                 // building blocks: strip the top couple of layers around it instead of digging a pit
                 const floorY = building && g.baseY !== undefined ? g.baseY - 2 : -999;
-                g.scan = new ScanJob(dim, pos, types, radius, Math.max(y0, floorY), y1, (q) => !black.has(ckey(q)) && !isProtected(dim.id, q.x, q.y, q.z) && (res !== "log" || !builtLog(dim, q)) && nearPlayer(rt, p, q) && !lavaAround(rt, q) && (!building || notUnderMe(rt, q)));
+                g.scan = new ScanJob(dim, pos, types, radius, Math.max(y0, floorY), y1, (q) => !black.has(ckey(q)) && !isProtected(dim.id, q.x, q.y, q.z) && nearPlayer(rt, p, q) && !lavaAround(rt, q) && (!building || notUnderMe(rt, q)));
             }
             if (!g.scan.step(4))
                 return;
@@ -992,29 +992,3 @@ export function workTick(rt, plan, p) {
     }
 }
 
-/**
- * A log that's part of something built (a village house, an outpost, someone's base) rather than a
- * tree: left alone. A tree's trunk ends in leaves.
- */
-const BUILT_RE = /(_planks|cobblestone|glass|_stairs|_fence|_slab|_door|_wool|_carpet)$/;
-function builtLog(dim, q) {
-    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
-        if (BUILT_RE.test(blockIdAt(dim, { x: q.x + dx, y: q.y + dy, z: q.z + dz })))
-            return true;
-    }
-    // up the trunk: leaves at the top (or next to it) = a tree
-    for (let dy = 1; dy <= 14; dy++) {
-        const c = { x: q.x, y: q.y + dy, z: q.z };
-        const id = blockIdAt(dim, c);
-        if (id.endsWith("_log") || id.endsWith("_wood"))
-            continue;
-        if (id.includes("leaves"))
-            return false;
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            if (blockIdAt(dim, { x: c.x + dx, y: c.y - 1, z: c.z + dz }).includes("leaves") || blockIdAt(dim, { x: c.x + dx, y: c.y, z: c.z + dz }).includes("leaves"))
-                return false;
-        }
-        return true;
-    }
-    return false;
-}

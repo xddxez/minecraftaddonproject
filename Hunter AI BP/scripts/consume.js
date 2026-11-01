@@ -1,4 +1,6 @@
+import { CFG } from "./config.js";
 import { invTake } from "./session.js";
+import { FOOD, bestFood, feed, foodOf } from "./vitals.js";
 import { dlog, now, sound } from "./util.js";
 /**
  * Golden apples: eaten when it's getting hurt, like a player would (it keeps moving and fighting
@@ -15,13 +17,6 @@ function addEffect(rt, id, ticks, amp) {
         /* ignore */
     }
 }
-/** Everyday food (what's in chests, apples off trees...): heals a little over a few seconds. */
-export const FOOD = {
-    "minecraft:cooked_beef": 8, "minecraft:cooked_porkchop": 8, "minecraft:golden_carrot": 6, "minecraft:cooked_mutton": 6,
-    "minecraft:cooked_salmon": 6, "minecraft:baked_potato": 5, "minecraft:bread": 5, "minecraft:cooked_chicken": 6,
-    "minecraft:cooked_cod": 5, "minecraft:pumpkin_pie": 8, "minecraft:apple": 4, "minecraft:carrot": 3, "minecraft:melon_slice": 2,
-    "minecraft:sweet_berries": 2, "minecraft:cookie": 2,
-};
 function hasEffect(rt, id) {
     try {
         return !!rt.e.getEffect(id);
@@ -31,38 +26,37 @@ function hasEffect(rt, id) {
     }
 }
 /**
- * Start eating if it's hurt: golden apples in a fight, normal food when it has a moment.
+ * Eating, like a player: golden apples when it's getting hurt in a fight; normal food the moment it's
+ * starving, and between fights once it's getting hungry or doesn't have enough bars left to heal.
  * `keepAbsorption`: in a big boss fight it keeps a golden apple's absorption hearts up the whole time.
  */
 export function maybeEat(rt, hpBelow, keepAbsorption = false) {
     const t = now();
     if (rt.eat || t - rt.lastEat < 40)
         return;
-    const inv = rt.s.inv;
-    const hp = rt.s.hp;
+    const s = rt.s;
+    const inv = s.inv;
+    const hp = s.hp;
+    const food = foodOf(s);
     const apples = (inv[GAPPLE] ?? 0) + (inv[EGAPPLE] ?? 0);
     if (keepAbsorption && apples > 0 && !hasEffect(rt, "minecraft:absorption")) {
         rt.eat = { item: (inv[GAPPLE] ?? 0) > 0 ? GAPPLE : EGAPPLE, start: t };
         return;
     }
-    if (t - rt.lastEat < 120 && hp > 8)
+    const meal = bestFood(s);
+    if (food <= 0 && meal) {
+        rt.eat = { item: meal, start: t }; // starving: anything, right now
         return;
-    if (hp <= hpBelow) {
+    }
+    if (hp <= hpBelow && !(t - rt.lastEat < 120 && hp > 8)) {
         const item = (inv[EGAPPLE] ?? 0) > 0 && hp <= 8 ? EGAPPLE : (inv[GAPPLE] ?? 0) > 0 ? GAPPLE : (inv[EGAPPLE] ?? 0) > 0 ? EGAPPLE : "";
         if (item) {
             rt.eat = { item, start: t };
             return;
         }
     }
-    // (like a player topping up the hunger bar between fights)
-    if (hp <= 16 && t - rt.lastHurt > 60) {
-        let best = "";
-        for (const id of Object.keys(FOOD))
-            if ((inv[id] ?? 0) > 0 && (!best || FOOD[id] > FOOD[best]))
-                best = id;
-        if (best)
-            rt.eat = { item: best, start: t };
-    }
+    if (meal && t - rt.lastHurt > 60 && (food <= CFG.EAT_AT || (food < CFG.REGEN_FOOD && hp < 20)))
+        rt.eat = { item: meal, start: t };
 }
 /** Potions of Strength II it brewed (kept as a count; shown as a potion in its hand). */
 export const STRENGTH_POTION = "hunter:strength_potion";
@@ -114,10 +108,7 @@ export function eatTick(rt) {
         addEffect(rt, "minecraft:regeneration", 100, 1);
         addEffect(rt, "minecraft:absorption", 2400, 0);
     }
-    else {
-        // saturation regen, roughly: about half the food's value back over a few seconds
-        addEffect(rt, "minecraft:regeneration", Math.max(50, (FOOD[E.item] ?? 4) * 25), 1);
-    }
+    feed(rt.s, E.item === GAPPLE || E.item === EGAPPLE ? 2 : FOOD[E.item] ?? 1);
     dlog(`${rt.s.name} ate ${E.item.replace("minecraft:", "")}`);
     return undefined;
 }

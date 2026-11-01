@@ -1,8 +1,8 @@
 import { world } from "@minecraft/server";
 import { isFreshDrop, setAI, setBlocking } from "./actions.js";
 import { checkOwned } from "./adv.js";
-import { isBuildingItem, isLog } from "./blocks.js";
-import { FOOD } from "./consume.js";
+import { isBridgeBlock, isBuildingItem, isLog } from "./blocks.js";
+import { FOOD } from "./vitals.js";
 import { CFG, DEATH_TAG, THROWN_TAG } from "./config.js";
 import { goalNear } from "./pathfind.js";
 import { buildingCount, collect, invAdd, logCount } from "./session.js";
@@ -85,14 +85,14 @@ export function itemValue(rt, id) {
         case "minecraft:furnace":
             return 4;
     }
-    if (runner && FOOD[id])
-        return 12 + FOOD[id]; // food for the road
+    if (FOOD[id])
+        return ((s.food ?? 10) <= 6 ? 40 : 12) + FOOD[id]; // food for the road (worth a detour when hungry)
     // wood and blocks: worth a detour while it's short on them, otherwise grabbed in passing
     if (isLog(id))
         return logCount(s) < 8 ? 35 : 8;
     if (id.endsWith("_planks"))
         return 8;
-    if (isBuildingItem(id)) {
+    if (isBridgeBlock(id)) {
         const n = buildingCount(s);
         return n < CFG.STOCKPILE_MIN ? 32 : n < CFG.STOCKPILE_MAX ? 8 : 0;
     }

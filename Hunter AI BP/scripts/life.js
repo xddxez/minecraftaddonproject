@@ -18,6 +18,7 @@ import { friendIdle, friendTask } from "./friend.js";
 import { CFG } from "./config.js";
 import { engageRunner } from "./sessions.js";
 import { travelTo } from "./travel.js";
+import { COOKS_INTO } from "./vitals.js";
 import { alive, blockIdAt, center, dist, distH, dlog, face, now } from "./util.js";
 import { gatherTick, stationNear, workStep, workTick } from "./work.js";
 /**
@@ -83,6 +84,9 @@ export function lifeTask(rt, foe, recover) {
         return;
     // animals within 15 blocks: food
     if (huntAnimals(rt))
+        return;
+    // raw meat and some coal: cook it (cooked food fills twice as much)
+    if (cookTask(rt))
         return;
     // its job in the clan (chief, guard, builder, miner, assassin)
     if (clanTask(rt))
@@ -250,6 +254,30 @@ function huntAnimals(rt) {
     if (!best)
         return false;
     rt.prey = { id: best.id, since: t };
+    return true;
+}
+function cookTask(rt) {
+    const s = rt.s;
+    const L = s.life;
+    const t = now();
+    if (s.clanRole === "knight" || rt.talk || rt.recruit || t < (L.cookAgainAt ?? 0))
+        return false;
+    const raw = Object.keys(COOKS_INTO).find((id) => inv(s, id) > 0);
+    const rawCount = Object.keys(COOKS_INTO).reduce((a, id) => a + inv(s, id), 0);
+    if (!raw || (rawCount < 3 && !L.cookSince) || inv(s, "minecraft:coal") < 1) {
+        L.cookSince = undefined;
+        return false;
+    }
+    L.cookSince = L.cookSince ?? t;
+    if (t - L.cookSince > 1200) {
+        L.cookSince = undefined;
+        L.cookAgainAt = t + 3600; // (couldn't get a furnace going: eat it raw for now)
+        return false;
+    }
+    task(rt, "cooking food");
+    if (!ensureStation(rt, "furnace"))
+        return true;
+    workTick(rt, { t: "smelt", count: inv(s, raw), input: raw, output: COOKS_INTO[raw], fuel: 1 }, undefined);
     return true;
 }
 function bagHeavy(s) {

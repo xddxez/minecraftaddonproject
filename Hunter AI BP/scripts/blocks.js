@@ -321,15 +321,15 @@ export function placeSound(id) {
     return "use.stone";
 }
 // ---------------------------------------------------------------- resource lists
+/** Any log at all (trees, houses, stripped, bark blocks): the closest one gets chopped. */
+const LOG_WOODS = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"];
+const STEM_WOODS = ["crimson", "warped"];
 export const LOG_BLOCKS = [
-    "oak_log", "spruce_log", "birch_log", "jungle_log", "acacia_log", "dark_oak_log", "mangrove_log", "cherry_log",
-    "pale_oak_log", "crimson_stem", "warped_stem",
+    ...LOG_WOODS.flatMap((w) => [`${w}_log`, `stripped_${w}_log`, `${w}_wood`, `stripped_${w}_wood`]),
+    ...STEM_WOODS.flatMap((w) => [`${w}_stem`, `stripped_${w}_stem`, `${w}_hyphae`, `stripped_${w}_hyphae`]),
 ].map(M);
 export const STONE_BLOCKS = ["stone", "cobblestone", "deepslate", "cobbled_deepslate", "blackstone"].map(M);
-export const BUILD_GATHER_BLOCKS = [
-    "dirt", "grass_block", "stone", "andesite", "diorite", "granite", "tuff", "deepslate", "netherrack", "end_stone",
-    "blackstone", "basalt",
-].map(M);
+export const BUILD_GATHER_BLOCKS = ["dirt", "grass_block", "stone", "deepslate", "netherrack", "end_stone", "blackstone"].map(M);
 export const IRON_BLOCKS = ["iron_ore", "deepslate_iron_ore"].map(M);
 /** Quick to dig with a shovel: the hunter's favourite building material. */
 export const DIRT_BLOCKS = ["dirt", "grass_block", "coarse_dirt", "podzol", "rooted_dirt", "mycelium", "dirt_path"].map(M);
@@ -345,12 +345,12 @@ export const FORTRESS_BLOCKS = ["nether_brick", "nether_brick_fence", "nether_br
 export const CHEST_BLOCKS = ["chest", "barrel", "trapped_chest"].map(M);
 /** Items that count as stone for stone tools and furnaces (same as vanilla). */
 export const STONE_MATERIALS = ["cobblestone", "cobbled_deepslate", "blackstone"].map(M);
-/** Items the hunter will place for pillars, bridges and walls, cheapest first. */
-export const BUILDING_ITEMS = [
-    "dirt", "netherrack", "andesite", "diorite", "granite", "tuff", "calcite", "basalt", "end_stone",
-    "mossy_cobblestone", "cobbled_deepslate", "blackstone", "cobblestone",
-].map(M);
+/** What it bridges and pillars with: dirt and cobblestone (netherrack / end stone / blackstone where there's no dirt). */
+export const BUILDING_ITEMS = ["dirt", "cobblestone", "cobbled_deepslate", "netherrack", "end_stone", "blackstone"].map(M);
 const BUILDING_SET = new Set(BUILDING_ITEMS);
+export function isBridgeBlock(id) {
+    return BUILDING_SET.has(id);
+}
 /** Blocks it never builds with: falling, melting, decaying, useful or valuable ones. */
 const NO_BUILD_SET = setOf([
     "crafting_table", "furnace", "lit_furnace", "blast_furnace", "smoker", "chest", "trapped_chest", "barrel",

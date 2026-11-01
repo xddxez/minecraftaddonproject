@@ -33,7 +33,6 @@ export const CFG = {
     UNARMED_HUNT_RANGE: 8, // with no weapon it only goes for the player this close
     SCRIPT_REACH: 3.6, // reach for scripted hits (pillar fights, fallback hits)
     ATTACK_COOLDOWN: 12,
-    BASE_DAMAGE: 2, // added to the held weapon's damage for scripted hits
     SHIELD_DISABLE: 100, // an axe hit knocks the shield down for this long
     // ---- Start ----
     COUNTDOWN: 10, // seconds before a freshly spawned hunter starts moving
@@ -50,7 +49,16 @@ export const CFG = {
     // ---- Health ----
     LOW_HP: 10, // 5 hearts
     RECOVER_HP: 16, // heals to 8 hearts before coming back down
-    HEAL_EVERY: 20, // +1 health this often while hiding
+    // ---- Hunger (like a player's, but 10 bars) ----
+    FOOD_MAX: 10,
+    HUNGER_EVERY: 6000, // loses 1 bar every 5 minutes
+    STARVE_DAMAGE: 2, // with an empty bar: this much damage every second until it eats
+    REGEN_FOOD: 9, // heals 1 health every REGEN_EVERY while it has at least this many bars
+    REGEN_EVERY: 80,
+    EAT_AT: 6, // eats between fights once it's down to this many bars (or can't heal)
+    FOOD_HUNT_AT: 4, // this hungry with nothing to eat: goes and kills an animal
+    FOOD_HUNT_RANGE: 32,
+    AIR_SURFACE: 180, // ticks under water before it swims up for air (it drowns after 300)
     FLEE_DIST: 16, // runs this far from the player before building its hiding pillar
     HIDE_HEIGHT: 6, // how tall the hiding pillar is
     // ---- Iron golems ----

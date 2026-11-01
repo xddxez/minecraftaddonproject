@@ -108,6 +108,51 @@
         "minecraft:variant": {
           "value": 1
         }
+      },
+      "hunter:dmg_1": {
+        "minecraft:attack": {
+          "damage": 1
+        }
+      },
+      "hunter:dmg_2": {
+        "minecraft:attack": {
+          "damage": 2
+        }
+      },
+      "hunter:dmg_3": {
+        "minecraft:attack": {
+          "damage": 3
+        }
+      },
+      "hunter:dmg_4": {
+        "minecraft:attack": {
+          "damage": 4
+        }
+      },
+      "hunter:dmg_5": {
+        "minecraft:attack": {
+          "damage": 5
+        }
+      },
+      "hunter:dmg_6": {
+        "minecraft:attack": {
+          "damage": 6
+        }
+      },
+      "hunter:dmg_7": {
+        "minecraft:attack": {
+          "damage": 7
+        }
+      },
+      "hunter:dmg_8": {
+        "minecraft:attack": {
+          "damage": 8
+        }
+      },
+      "hunter:dmg_9": {
+        "minecraft:attack": {
+          "damage": 9
+        }
       }
     },
     "components": {
@@ -128,7 +173,7 @@
         "max": 20
       },
       "minecraft:attack": {
-        "damage": 2
+        "damage": 1
       },
       "minecraft:movement": {
         "value": 0.3
@@ -157,7 +202,7 @@
         "total_supply": 15,
         "suffocate_time": 0,
         "breathes_air": true,
-        "breathes_water": true
+        "breathes_water": false
       },
       "minecraft:physics": {},
       "minecraft:pushable": {
@@ -376,6 +421,177 @@
         "add": {
           "component_groups": [
             "hunter:skin_alex"
+          ]
+        }
+      },
+      "hunter:dmg_1": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_1"
+          ]
+        }
+      },
+      "hunter:dmg_2": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_2"
+          ]
+        }
+      },
+      "hunter:dmg_3": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_3"
+          ]
+        }
+      },
+      "hunter:dmg_4": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_4"
+          ]
+        }
+      },
+      "hunter:dmg_5": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_5"
+          ]
+        }
+      },
+      "hunter:dmg_6": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_7",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_6"
+          ]
+        }
+      },
+      "hunter:dmg_7": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_8",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_7"
+          ]
+        }
+      },
+      "hunter:dmg_8": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_9"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_8"
+          ]
+        }
+      },
+      "hunter:dmg_9": {
+        "remove": {
+          "component_groups": [
+            "hunter:dmg_1",
+            "hunter:dmg_2",
+            "hunter:dmg_3",
+            "hunter:dmg_4",
+            "hunter:dmg_5",
+            "hunter:dmg_6",
+            "hunter:dmg_7",
+            "hunter:dmg_8"
+          ]
+        },
+        "add": {
+          "component_groups": [
+            "hunter:dmg_9"
           ]
         }
       }

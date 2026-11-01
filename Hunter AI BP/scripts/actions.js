@@ -1,7 +1,7 @@
 import { inClanZone, isProtected } from "./doors.js";
 import { system } from "@minecraft/server";
 import { AIR, HARD, HAZARD, PASS, SOLID, WATER, breakTicks, classify, dropFor, hitSound, isOwnDrop, placeSound, replaceable, toolFor, } from "./blocks.js";
-import { armorItem, toolItem } from "./items.js";
+import { armorItem, heldDamage, toolItem } from "./items.js";
 import { collect, invAdd, takeBuildingBlock } from "./session.js";
 import { blockIdAt, center, ckey, face, now, run, sound } from "./util.js";
 export function toolsOf(g) {
@@ -45,10 +45,20 @@ export function setVelH(e, vx, vz) {
         const v = e.getVelocity();
         const k = airborne(e) ? 0.3 : 1;
         e.applyImpulse({ x: (vx - v.x) * k, y: 0, z: (vz - v.z) * k });
+        steered(e.id, v.x + (vx - v.x) * k, v.z + (vz - v.z) * k);
     }
     catch {
         /* ignore */
     }
+}
+/** The horizontal speed it was steered to this tick (getVelocity doesn't show that until next tick). */
+const lastSteer = new Map();
+function steered(id, x, z) {
+    lastSteer.set(id, { t: now(), x, z });
+    if (lastSteer.size > 256)
+        for (const [k, v] of lastSteer)
+            if (v.t < now())
+                lastSteer.delete(k);
 }
 /** Stop walking (on the ground; in the air it keeps its momentum, like a player). */
 export function holdStill(rt) {
@@ -58,6 +68,7 @@ export function holdStill(rt) {
         const v = rt.e.getVelocity();
         if (Math.abs(v.x) > 0.003 || Math.abs(v.z) > 0.003)
             rt.e.applyImpulse({ x: -v.x, y: 0, z: -v.z });
+        steered(rt.e.id, 0, 0);
     }
     catch {
         /* ignore */
@@ -65,17 +76,20 @@ export function holdStill(rt) {
 }
 const lastJump = new Map();
 /**
- * A normal player jump (~1.25 blocks). Never twice in a row: the game still reports the old (downward)
- * speed for a tick after a jump, so jumping again right away stacked a second jump on top — that's what
- * sent them flying so high. At most player jump strength.
+ * Exactly a player's jump: 0.42 up (1.25 blocks), whatever the game says its vertical speed is. (On the
+ * tick it lands the game still reports the old falling speed, and subtracting that made the jump too big:
+ * too high, with a hang in the air.) Running speed carries straight on, so sprint-jumps don't stall.
  */
 export function jump(e, power = 0.42) {
     try {
         const t = now();
         if (t - (lastJump.get(e.id) ?? -99) < 8)
             return;
+        const st = lastSteer.get(e.id);
         const v = e.getVelocity();
-        e.applyImpulse({ x: 0, y: Math.min(power, 0.42) - v.y, z: 0 });
+        const h = st && st.t === t ? st : v;
+        e.clearVelocity();
+        e.applyImpulse({ x: h.x, y: Math.min(power, 0.42), z: h.z });
         lastJump.set(e.id, t);
         if (lastJump.size > 256)
             lastJump.clear();
@@ -219,11 +233,26 @@ export function applyEquipment(rt, mainhand) {
         legs: armorItem("legs", g.legs),
         feet: armorItem("feet", g.feet),
     };
+    // (re-sent now and then: a command that didn't take would otherwise leave its hands empty for good)
+    if (now() % 100 === 0)
+        rt.eq.main = undefined;
     for (const k in want) {
         if (rt.eq[k] === want[k])
             continue;
         rt.eq[k] = want[k];
-        run(rt.e, `replaceitem entity @s ${SLOT_NAMES[k]} 0 ${want[k] || "air"}`);
+        if (!run(rt.e, `replaceitem entity @s ${SLOT_NAMES[k]} 0 ${want[k] || "air"}`))
+            rt.eq[k] = undefined;
+    }
+    // its punches hit as hard as what's in its hand (a diamond sword: 8, like a player's)
+    const dmg = heldDamage(want.main);
+    if (rt.dmg !== dmg) {
+        try {
+            rt.e.triggerEvent(`hunter:dmg_${dmg}`);
+            rt.dmg = dmg;
+        }
+        catch {
+            /* ignore */
+        }
     }
 }
 /** Switch between the built-in melee brain and full script control. */

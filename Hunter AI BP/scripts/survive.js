@@ -6,6 +6,7 @@ import { descendOnce, grounded, pillarOnce } from "./fight.js";
 import { weaponItem } from "./items.js";
 import { goalAway } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
+import { foodOf } from "./vitals.js";
 import { alive, blockIdAt, center, dist, distH, dlog, face, feetCell, now } from "./util.js";
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /** A golem that hurt us and is still around: keep well away from it too while fleeing. */
@@ -223,21 +224,11 @@ export function hideMode(rt, p) {
                     return;
                 }
             }
+            // healing is the hunger bar's job (it eats in here if it has food); too hungry to heal: come down
             const h = e.getComponent("minecraft:health");
             const hp = h ? h.currentValue : 20;
-            if (hp < CFG.RECOVER_HP) {
-                if (h && t - H.lastHeal >= CFG.HEAL_EVERY) {
-                    H.lastHeal = t;
-                    try {
-                        h.setCurrentValue(Math.min(h.effectiveMax, hp + 1));
-                        dim.spawnParticle("minecraft:heart_particle", e.getHeadLocation());
-                    }
-                    catch {
-                        /* ignore */
-                    }
-                }
+            if (hp < CFG.RECOVER_HP && (foodOf(rt.s) >= CFG.REGEN_FOOD || rt.eat))
                 return;
-            }
             H.phase = "open";
             dlog(`${rt.s.name} healed up and is coming down`);
             return;

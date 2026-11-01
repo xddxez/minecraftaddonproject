@@ -1,5 +1,6 @@
-import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog, isPlaceableBlock, isWoodItem } from "./blocks.js";
+import { BUILDING_ITEMS, STONE_MATERIALS, isBuildingItem, isLog } from "./blocks.js";
 import { CFG } from "./config.js";
+import { resetVitals } from "./vitals.js";
 import { emptyGear, kitGear, randomName } from "./items.js";
 export const RUN_GOALS = ["dragon", "diamond", "golem", "warden", "elder", "wither"];
 export const RUN_GOAL_LABEL = {
@@ -79,6 +80,7 @@ export function resetForRespawn(s) {
     if (!runnerLike(s))
         s.name = randomName();
     s.hp = 20;
+    resetVitals(s);
     s.table = undefined;
     s.furnace = undefined;
     s.entityId = undefined;
@@ -141,60 +143,16 @@ export function logCount(s) {
 export function stoneCount(s) {
     return invSum(s, STONE_MATERIALS);
 }
-/** Wood it keeps back for crafting (planks for sticks/shield/table, a few logs to make more). */
-const WOOD_KEEP = { planks: 8, logs: 4 };
-const BUILDING_PRIORITY = new Map(BUILDING_ITEMS.map((id, i) => [id, i]));
 /**
- * Every block in its inventory it may build with, cheapest first, and how many of each it can spend:
- * junk blocks (dirt, netherrack, stone types...) → any other full block it picked up (bricks, sandstone,
- * wool...) → spare planks → spare logs. (Wood it still needs for crafting is never spent.)
+ * The blocks in its inventory it bridges and pillars with, cheapest first: dirt, then cobblestone
+ * (netherrack / end stone / blackstone in the Nether and the End). Never logs, planks or anything else.
  */
 export function buildingStock(s) {
-    const cheap = [];
-    const other = [];
-    const wood = [];
-    let planks = 0;
-    let logs = 0;
-    for (const id in s.inv) {
-        const n = s.inv[id] ?? 0;
-        if (n <= 0 || !isPlaceableBlock(id))
-            continue;
-        if (isWoodItem(id)) {
-            wood.push(id);
-            if (isLog(id))
-                logs += n;
-            else
-                planks += n;
-        }
-        else if (BUILDING_PRIORITY.has(id))
-            cheap.push(id);
-        else
-            other.push(id);
-    }
-    cheap.sort((a, b) => (BUILDING_PRIORITY.get(a) ?? 0) - (BUILDING_PRIORITY.get(b) ?? 0));
-    other.sort();
     const out = [];
-    for (const id of cheap)
-        out.push({ id, n: s.inv[id] ?? 0 });
-    for (const id of other)
-        out.push({ id, n: s.inv[id] ?? 0 });
-    let plankSpare = Math.max(0, planks - WOOD_KEEP.planks);
-    let logSpare = Math.max(0, logs - WOOD_KEEP.logs);
-    for (const id of wood) {
-        if (isLog(id))
-            continue;
-        const n = Math.min(plankSpare, s.inv[id] ?? 0);
+    for (const id of BUILDING_ITEMS) {
+        const n = s.inv[id] ?? 0;
         if (n > 0)
             out.push({ id, n });
-        plankSpare -= n;
-    }
-    for (const id of wood) {
-        if (!isLog(id))
-            continue;
-        const n = Math.min(logSpare, s.inv[id] ?? 0);
-        if (n > 0)
-            out.push({ id, n });
-        logSpare -= n;
     }
     return out;
 }

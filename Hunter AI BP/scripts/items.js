@@ -83,9 +83,6 @@ export function absorbGear(s) {
     }
     return changed;
 }
-// Bedrock sword/axe damage minus the 1 damage of a bare fist.
-const SWORD_BONUS = [0, 4, 5, 6, 7, 8];
-const AXE_BONUS = [0, 3, 4, 5, 6, 7];
 export function hasWeapon(g) {
     return g.sword > 0 || g.axe > 0;
 }
@@ -96,12 +93,20 @@ export function weaponItem(g) {
         return toolItem("axe", g.axe);
     return "";
 }
-export function weaponBonus(g) {
-    if (g.sword)
-        return SWORD_BONUS[g.sword];
-    if (g.axe)
-        return AXE_BONUS[g.axe];
-    return 0;
+// Bedrock attack damage of each tool (wooden/golden, stone, iron, diamond, netherite); a bare hand is 1.
+const HELD_RE = /^minecraft:(wooden|golden|stone|iron|diamond|netherite)_(sword|axe|pickaxe|shovel|hoe)$/;
+const HELD_TIER = { wooden: 0, golden: 0, stone: 1, iron: 2, diamond: 3, netherite: 4 };
+const HELD_DMG = {
+    sword: [5, 6, 7, 8, 9],
+    axe: [4, 5, 6, 7, 8],
+    pickaxe: [2, 3, 4, 5, 6],
+    shovel: [2, 3, 4, 5, 6],
+    hoe: [2, 3, 4, 5, 6],
+};
+/** How hard a hit with this item in hand is, like a player's (1 to 9). */
+export function heldDamage(itemId) {
+    const m = HELD_RE.exec(itemId ?? "");
+    return m ? HELD_DMG[m[2]][HELD_TIER[m[1]]] : 1;
 }
 const T = (slot, tier) => ({ kind: "tool", slot, tier });
 const A = (slot, tier) => ({ kind: "armor", slot, tier });

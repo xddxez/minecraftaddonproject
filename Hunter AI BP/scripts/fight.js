@@ -2,7 +2,7 @@ import { EntityDamageCause } from "@minecraft/server";
 import { holdStill, inWater, jump, mineTick, placeBlock, setAI, setBlocking, setVelH, swing, waterPush, } from "./actions.js";
 import { HARD, HAZARD, LAVA_SET, SOLID, WATER, classify, standable } from "./blocks.js";
 import { CFG } from "./config.js";
-import { hasWeapon, toolItem, weaponBonus, weaponItem } from "./items.js";
+import { hasWeapon, heldDamage, toolItem, weaponItem } from "./items.js";
 import { crystalTick, crystalsLeft } from "./crystal.js";
 import { goalNear } from "./pathfind.js";
 import { buildingCount, peekBuildingBlock } from "./session.js";
@@ -85,7 +85,7 @@ export function scriptedHit(rt, target, reach, mult = 1) {
     rt.lastSwing = t;
     face(rt.e, tc);
     swing(rt);
-    const dmg = (CFG.BASE_DAMAGE + weaponBonus(rt.s.gear)) * mult + strengthBonus(rt.e);
+    const dmg = heldDamage(rt.eq.main ?? weaponItem(rt.s.gear)) * mult + strengthBonus(rt.e);
     const ok = dealDamage(rt, target, dmg);
     if (ok) {
         sound(rt.e.dimension, "game.player.attack.strong", tc, 0.8, 1);

@@ -34,9 +34,13 @@ A member that gets nothing done at its job for 5 minutes gets a warning. At 3 wa
 ## Everyone
 
 - Every bot turns diamonds into diamond gear as soon as it has them (mined, looted or taken off a kill).
+- **Health, armor and hunger like a player:** 20 health; armor points from what it wears (leather 7, chainmail 12, iron 15, diamond/netherite 20 for a full set, less for single pieces), shown with `/scriptevent hunter:status` and in the admin stick menu. 10 hunger bars, one lost every 5 minutes; at 0 it takes 2 damage a second until it eats. Cooked food fills 2 bars, raw food 1. It only heals by itself with 9+ bars. Hungry with no food, it goes and kills an animal; Player bots cook raw meat in a furnace when they have coal.
+- Fall damage and drowning are real: they have 15 seconds of air and swim up before it runs out.
+- They hit as hard as a player holding the same thing (diamond sword 8, netherite sword 9, iron axe 6, a fist 1).
+- For wood they chop the closest log, any kind, tree or not. They bridge and pillar only with dirt and cobblestone (netherrack / end stone / blackstone in the Nether and End), never logs or planks.
 - Player bots and Speedrunners go: 30 wood → wooden tools → stone tools → 30 coal → iron pickaxe → more iron → strip-mine for full diamond gear.
 - Player bots spend 10 minutes on the surface, then up to 15 underground, and around again. They hunt animals within 15 blocks for food.
-- Movement is closer to a player's: normal jump height, knockback that carries them, little air control, and no bridging out into thin air.
+- Movement is closer to a player's: exactly a player's jump height (sprint-jumps keep their speed, no stall), knockback that carries them, little air control, and no bridging out into thin air. Whatever they're holding (blocks, food, tools) shows in their hand.
 
 ## The book
 

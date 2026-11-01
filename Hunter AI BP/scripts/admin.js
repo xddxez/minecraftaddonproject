@@ -3,6 +3,7 @@ import { ActionFormData, FormCancelationReason } from "@minecraft/server-ui";
 import { ADMIN_ROLES, adminNewClan, adminRemoveFromClan, adminSetClan, adminSetRole, clanLabel, clanList, clanOf } from "./clans.js";
 import { allRuntimes, rtForEntityId } from "./sessions.js";
 import { alive, now } from "./util.js";
+import { vitalsLabel } from "./vitals.js";
 /**
  * The admin stick: hit any of the bots with a plain stick and a menu opens — make it a chief, put it
  * in a clan, give it a job, take it out of its clan, teleport it to you (or you to it), pause.
@@ -122,7 +123,7 @@ function botMenu(p, sid, tries = 0) {
     add("§0Pause / unpause…", "textures/items/clock_item", () => pauseMenu(p));
     const form = new ActionFormData()
         .title(`§l${s.name}`)
-        .body(`§7${kindName(s)}${clanLabel(s) ? ` · ${clanLabel(s)}` : ""}\n§8${rt.runner?.task ?? rt.mode ?? ""}${isPaused(s.kind) ? "\n§c(paused)" : ""}`);
+        .body(`§7${kindName(s)}${clanLabel(s) ? ` · ${clanLabel(s)}` : ""}\n§7${vitalsLabel(s)}\n§8${rt.runner?.task ?? rt.mode ?? ""}${isPaused(s.kind) ? "\n§c(paused)" : ""}`);
     for (const a of acts)
         form.button(a.label, a.icon);
     show(p, form, (i) => acts[i]?.fn(), (n) => botMenu(p, sid, n), tries);

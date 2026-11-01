@@ -23,6 +23,7 @@ import { emoteBusy, emoteTick } from "./emote.js";
 import { lootTask } from "./loot.js";
 import { torchTick } from "./torch.js";
 import { recordTick } from "./replay.js";
+import { canHeal, foodMode, vitalsTick, wantsFood } from "./vitals.js";
 export function createRT(s, e) {
     const t = now();
     // properties are saved with the entity: start from a known state (never stuck invulnerable)
@@ -128,7 +129,7 @@ function decide(rt, p, lastTower) {
             d = Number.POSITIVE_INFINITY;
         }
     }
-    const low = s.hp <= CFG.LOW_HP;
+    const low = s.hp <= CFG.LOW_HP && canHeal(s); // (no way to heal: it fights on, or goes for food)
     // a golem that hit us: while hurt, stay far away from it; otherwise it gets dealt with again
     if (rt.threatId) {
         const g = world.getEntity(rt.threatId);
@@ -270,6 +271,7 @@ function enterMode(rt, mode) {
     rt.modeSince = now();
     dlog(`${rt.s.name} → ${mode}`);
 }
+const FIGHT_MODES = new Set(["combat", "tower", "golem", "flee", "mobs"]);
 function defaultHand(rt, p) {
     const g = rt.s.gear;
     const w = weaponItem(g);
@@ -339,6 +341,16 @@ function setFrozen(rt, on) {
         /* ignore */
     }
 }
+function foeDist(rt, p) {
+    if (!p)
+        return Number.POSITIVE_INFINITY;
+    try {
+        return dist(rt.e.location, p.location);
+    }
+    catch {
+        return Number.POSITIVE_INFINITY;
+    }
+}
 /** One tick of thinking for one hunter or speedrunner. */
 export function tickHunter(rt, p, lastTower, frozen = false) {
     const e = rt.e;
@@ -360,6 +372,7 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
         finish(rt, p);
         return;
     }
+    vitalsTick(rt);
     if (vehicleTick(rt) || mlgTick(rt) || lavaEscape(rt) || unstick(rt)) {
         finish(rt, p);
         return;
@@ -393,10 +406,17 @@ export function tickHunter(rt, p, lastTower, frozen = false) {
     if (warden && rt.golem?.phase !== "provoke")
         maybeDrink(rt);
     const runner = rt.s.kind === "runner" || rt.s.kind === "player";
-    const mode = runner ? decideRunner(rt, p, lastTower) : decide(rt, p, lastTower);
+    let mode = runner ? decideRunner(rt, p, lastTower) : decide(rt, p, lastTower);
+    // starving and nothing to eat: food comes before work (never in the middle of a fight)
+    const otherFight = rt.runner?.fight && rt.runner.fight.id !== rt.foodPrey?.id;
+    if ((mode === "gather" || mode === "run" || mode === "chase") && !otherFight && wantsFood(rt, foeDist(rt, p)))
+        mode = "food";
     if (mode !== rt.mode)
         enterMode(rt, mode);
     switch (mode) {
+        case "food":
+            foodMode(rt);
+            break;
         case "run":
             runTask(rt, p);
             break;
@@ -447,9 +467,15 @@ function finish(rt, p) {
     if (eating)
         rt.hand = eating; // (it can keep walking/fighting while it eats, like a player)
     let main = rt.hand;
+    // whatever it just used (a block for a bridge, a bucket, food...) stays in its hand for a moment, so it
+    // actually shows instead of flicking back to the pickaxe the very next tick
+    if (main)
+        rt.handSticky = { item: main, until: now() + 15 };
     if (main === undefined) {
         if (rt.handHold && now() < rt.handHold.until)
             main = rt.handHold.item;
+        else if (rt.handSticky && now() < rt.handSticky.until && !FIGHT_MODES.has(rt.mode))
+            main = rt.handSticky.item;
         else
             main = defaultHand(rt, p);
     }

@@ -22,6 +22,7 @@ import { startHide } from "./survive.js";
 import { travelTo } from "./travel.js";
 import { alive, dist, dlog, now, peaceful, sound } from "./util.js";
 import { gatherTick, workStep } from "./work.js";
+import { canHeal } from "./vitals.js";
 let transfer = () => undefined;
 /** Wiring from sessions.ts (avoids an import cycle). */
 export function setTransferHook(t) {
@@ -196,7 +197,7 @@ export function decideRunner(rt, foe, lastTower) {
     const golemE = rt.golem ? world.getEntity(rt.golem.id) : undefined;
     const boss = golemE && alive(golemE) ? golemE
         : fightMobE && alive(fightMobE) && GOAL_BOSSES.has(fightMobE.typeId) ? fightMobE : undefined;
-    const low = s.hp <= (boss ? 6 : CFG.LOW_HP);
+    const low = s.hp <= (boss ? 6 : CFG.LOW_HP) && canHeal(s);
     // a golem that hit it: keep away while hurt, otherwise deal with it again
     if (rt.threatId) {
         const g = world.getEntity(rt.threatId);
